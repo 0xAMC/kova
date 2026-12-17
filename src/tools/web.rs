@@ -567,6 +567,22 @@ mod tests {
     }
 
     #[test]
+    fn markdown_keeps_link_query_strings_verbatim() {
+        let filler = "Readable prose, with commas, to satisfy extraction. ".repeat(10);
+        let html = format!(
+            "<html><body><article><p>{filler}\
+             <a href=\"https://x.com/s?a=1&amp;b=2\">link</a></p></article></body></html>"
+        );
+        for raw in [true, false] {
+            let out = render_html(&html, "https://x.com", WebFormat::Markdown, raw);
+            assert!(
+                out.contains("[link](https://x.com/s?a=1&b=2)"),
+                "raw={raw}: {out}"
+            );
+        }
+    }
+
+    #[test]
     fn truncate_chars_appends_marker() {
         let out = truncate_chars("abcdef".to_string(), 3);
         assert!(out.starts_with("abc"));

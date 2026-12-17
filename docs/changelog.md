@@ -2,6 +2,23 @@
 
 All notable changes to the `kova-sdk` library are documented here.
 
+## 0.10.2 — Security dependency updates
+
+### Security
+- `serde_json` 1.0.157 fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 (stack overflow parsing untrusted JSON), and RUSTSEC-2026-0659. The requirement is raised to `1.0.157` so downstream builds cannot resolve an affected version.
+- `url` 2.5.9 (transitive) fixes RUSTSEC-2026-0592.
+- `opentelemetry-stdout` 0.33.2 drops the unmaintained `chrono` (RUSTSEC-2026-0543), and the yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17 are replaced.
+
+### Changed
+- `dom_smoothie` 0.19 → 0.20, plus a general `Cargo.lock` refresh including the AWS SDK stack.
+- `htmd` stays on 0.5: from 0.6 it escapes `&` in link URLs, which would change `fetch_webpage` Markdown output.
+
+### Removed
+- Unused direct dependencies: `pin-project-lite`, `aws-smithy-runtime-api`, `http`, and the dev-dependency `tokio-test`.
+
+### Notes
+- No API or behavior changes.
+
 ## 0.10.0 — Mid-stream provider errors surface as classified errors
 
 ### Fixed

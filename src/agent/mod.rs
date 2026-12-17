@@ -23,10 +23,9 @@ use tokio_util::sync::CancellationToken;
 
 /// The result of one complete agentic turn.
 ///
-/// Produced by [`Agent::run`] (stateless) and [`Agent::chat_response`]
-/// (session-backed). `new_messages` carries everything the turn appended to
-/// the conversation — assistant messages (including tool-use blocks) and
-/// tool results — so stateless callers can persist it to their own history.
+/// Produced by [`Agent::run`]. `new_messages` carries everything the turn
+/// appended to the conversation — assistant messages (including tool-use
+/// blocks) and tool results — so callers can persist it to their own history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentResponse {
     /// Final assistant text.
