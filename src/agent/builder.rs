@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 
 use crate::error::KovaError;
 use crate::mcp::McpClient;
@@ -67,7 +66,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Set the maximum tool-call loop iterations (default: 10).
     /// Cap the assembled prompt size for every provider call in a turn.
     ///
     /// Checked with the cheap offline heuristic (`heuristic_count_tokens`)
@@ -80,6 +78,7 @@ impl AgentBuilder {
         self
     }
 
+    /// Set the maximum number of tool rounds in a turn (default: 10).
     pub fn max_iterations(mut self, n: usize) -> Self {
         self.max_iterations = n;
         self
@@ -196,7 +195,6 @@ impl AgentBuilder {
             approval_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             metrics: self.metrics,
             retry_config: self.retry_config,
-            last_turn_input_tokens: Arc::new(AtomicU32::new(0)),
         })
     }
 }

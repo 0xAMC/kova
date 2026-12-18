@@ -1,5 +1,4 @@
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::Stream;
 
@@ -13,14 +12,8 @@ use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::tool_id::generate_tool_id;
 use crate::streaming::line_stream::{LineOutcome, error_envelope, line_stream_to_events};
-
-static TOOL_CALL_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn generate_tool_id() -> String {
-    let n = TOOL_CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("tooluse_{n:016x}")
-}
 
 // ── Request formatting ─────────────────────────────────────────────
 

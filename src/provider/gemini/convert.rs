@@ -1,13 +1,5 @@
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TOOL_CALL_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn generate_tool_id() -> String {
-    let n = TOOL_CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("tooluse_{n:016x}")
-}
 
 use futures::Stream;
 
@@ -21,6 +13,7 @@ use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::tool_id::generate_tool_id;
 use crate::streaming::line_stream::{LineOutcome, error_envelope, line_stream_to_events};
 use crate::streaming::sse::{SseLine, parse_sse_data, parse_sse_line};
 

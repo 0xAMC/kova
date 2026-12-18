@@ -2,6 +2,24 @@
 
 All notable changes to the `kova-sdk` library are documented here.
 
+## 0.11.0 — Mid-turn input
+
+### Added
+- **`Inbox`** — messages that reach an agent while its turn is running. The loop drains `take()` before every provider call and awaits `wait()` when the model ends its turn; messages returned there carry the turn on with a fresh `max_iterations` budget, an empty list finishes it. Delivered messages are part of `AgentResponse::new_messages` and are announced on streams as `AgentEvent::InputReceived`.
+- **`RunOptions { cancel, inbox }`** with `Agent::run_with` / `Agent::run_stream_with`. The `*_cancellable` methods delegate to them.
+- **`ToolContext { call_id }`** and `Tool::call(&ctx, args)`, which the loop now invokes. It defaults to `execute(args)`, so existing tools are unaffected. Tools that wrap another tool must forward `call`.
+- `AgentResponse::context_tokens` — the prompt size of the turn's final provider call, cached tokens included. `UsageStats::prompt_tokens()` computes the same for any usage record.
+
+### Changed (behavior)
+- `max_iterations` now means the same on both loops: that many tool rounds may run, and the call after the last one may still answer. The blocking loop used to fail with `MaxIterations` even when that call had produced a final answer. A round over the limit is refused before its tools run; it used to be executed and then discarded.
+- Bedrock requests merge consecutive messages of the same role, so parallel tool results share one user message.
+
+### Fixed
+- Tool call ids made up for Gemini and Ollama stay unique when a stored conversation is resumed by another process. They restarted at zero, so a resumed history could hold two calls with one id.
+
+### Removed
+- `Agent::last_turn_input_tokens()` — it left out cached tokens, so it read near zero with prompt caching on. Use `AgentResponse::context_tokens`.
+
 ## 0.10.2 — Security dependency updates
 
 ### Security

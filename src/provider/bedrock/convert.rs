@@ -36,7 +36,7 @@ pub(super) fn format_request(
             Role::System => unreachable!(),
         };
 
-        let content = msg
+        let content: Vec<BedrockContentBlock> = msg
             .content
             .iter()
             .filter_map(|block| match block {
@@ -69,10 +69,15 @@ pub(super) fn format_request(
             })
             .collect();
 
-        bedrock_messages.push(BedrockMessage {
-            role: role_str.to_string(),
-            content,
-        });
+        // Converse expects alternating roles, and all results of one tool
+        // round in a single user message.
+        match bedrock_messages.last_mut() {
+            Some(last) if last.role == role_str => last.content.extend(content),
+            _ => bedrock_messages.push(BedrockMessage {
+                role: role_str.to_string(),
+                content,
+            }),
+        }
     }
 
     // Prompt caching: a cachePoint after the system prompt caches it, and one

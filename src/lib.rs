@@ -19,7 +19,7 @@ pub use tool::approval::{ApprovalDecision, ToolApprovalHandler};
 /// use kova_sdk::prelude::*;
 /// ```
 pub mod prelude {
-    pub use crate::agent::{Agent, AgentBuilder, AgentEvent, AgentResponse};
+    pub use crate::agent::{Agent, AgentBuilder, AgentEvent, AgentResponse, Inbox, RunOptions};
     pub use crate::embedding::EmbeddingProvider;
     pub use crate::error::{KovaError, ProviderErrorClass};
     pub use crate::models::{
@@ -29,7 +29,7 @@ pub mod prelude {
     pub use crate::provider::{LlmProvider, RetryConfig};
     pub use crate::tool::approval::{ApprovalDecision, ToolApprovalHandler};
     pub use crate::tool::registry::ToolRegistry;
-    pub use crate::tool::{Tool, ToolLifecycleHook};
+    pub use crate::tool::{Tool, ToolContext, ToolLifecycleHook};
     /// Re-exported for `Agent::run_cancellable` / `run_stream_cancellable`.
     pub use tokio_util::sync::CancellationToken;
 }

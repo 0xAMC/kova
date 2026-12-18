@@ -90,8 +90,8 @@ pub struct UsageStats {
     pub thinking_tokens: Option<u32>,
     /// Input tokens served from the provider's prompt cache (~10% price), when
     /// reported. Never included in `input_tokens` — kova normalizes providers
-    /// that fold cached tokens into their prompt count (OpenAI), so
-    /// `input_tokens + cache_read_tokens` is always the full prompt.
+    /// that fold cached tokens into their prompt count (OpenAI); see
+    /// [`prompt_tokens`](Self::prompt_tokens) for the full prompt.
     /// `None` = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u32>,
@@ -99,6 +99,16 @@ pub struct UsageStats {
     /// at a premium), when reported. `None` = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_tokens: Option<u32>,
+}
+
+impl UsageStats {
+    /// The whole prompt, whether or not it was served from or written to the
+    /// provider's cache.
+    pub fn prompt_tokens(&self) -> u32 {
+        self.input_tokens
+            + self.cache_read_tokens.unwrap_or(0)
+            + self.cache_creation_tokens.unwrap_or(0)
+    }
 }
 
 // ── Model Response ─────────────────────────────────────────────────

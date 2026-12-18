@@ -901,3 +901,36 @@ fn cache_flag_places_cache_points_and_usage_maps_cache_tokens() {
     assert_eq!(usage.cache_read_tokens, Some(300));
     assert_eq!(usage.cache_creation_tokens, Some(50));
 }
+
+#[test]
+fn consecutive_user_side_messages_share_one_turn() {
+    let result = |id: &str| ConversationMessage {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: id.to_string(),
+            content: "ok".to_string(),
+            is_error: false,
+        }],
+    };
+    let text = |role, text: &str| ConversationMessage {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.to_string(),
+        }],
+    };
+    let messages = [
+        text(Role::Assistant, "calling"),
+        result("a"),
+        result("b"),
+        text(Role::User, "mid-turn input"),
+        text(Role::Assistant, "done"),
+    ];
+
+    let request = format_request(&messages, &[], &InferenceConfig::default(), None, false);
+    let shape: Vec<(&str, usize)> = request
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.content.len()))
+        .collect();
+    assert_eq!(shape, [("assistant", 1), ("user", 3), ("assistant", 1)]);
+}
