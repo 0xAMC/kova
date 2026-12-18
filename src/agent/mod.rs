@@ -1,8 +1,9 @@
 mod builder;
+mod options;
 pub use builder::AgentBuilder;
+pub use options::{Inbox, RunOptions};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use futures::StreamExt;
 use futures::future::join_all;
@@ -16,9 +17,9 @@ use crate::models::{
 };
 use crate::provider::{LlmProvider, RetryConfig};
 use crate::telemetry::MetricsCollector;
-use crate::tool::ToolLifecycleHook;
 use crate::tool::approval::{ApprovalDecision, ToolApprovalHandler};
 use crate::tool::registry::ToolRegistry;
+use crate::tool::{ToolContext, ToolLifecycleHook};
 use tokio_util::sync::CancellationToken;
 
 /// The result of one complete agentic turn.
@@ -38,6 +39,9 @@ pub struct AgentResponse {
     /// Token usage summed across every provider call in the turn.
     /// All zeros when the provider does not report usage.
     pub usage: UsageStats,
+    /// Prompt size of the turn's final provider call, cached tokens included —
+    /// how full the context window is. Zero when usage is not reported.
+    pub context_tokens: u32,
     /// Number of provider calls made during the turn.
     pub llm_calls: u64,
     /// Chain-of-thought text from the final response, if the model produced
@@ -66,6 +70,8 @@ pub enum AgentEvent {
         result: String,
         is_error: bool,
     },
+    /// A message from the run's [`Inbox`] joined the conversation.
+    InputReceived { message: ConversationMessage },
     /// The turn finished; carries the complete [`AgentResponse`].
     TurnCompleted { response: AgentResponse },
 }
@@ -94,20 +100,10 @@ pub struct Agent {
     approval_cache: Arc<std::sync::RwLock<std::collections::HashMap<String, bool>>>,
     metrics: Option<Arc<MetricsCollector>>,
     retry_config: RetryConfig,
-    /// Input tokens reported by the provider for the most recent completed turn.
-    last_turn_input_tokens: Arc<AtomicU32>,
 }
 
 impl Agent {
     // ── Public API ────────────────────────────────────────────────────
-
-    /// Input tokens reported by the provider for the most recently completed turn.
-    ///
-    /// Returns 0 until the first successful turn completes or if the provider
-    /// does not report usage statistics. Updated atomically after every turn.
-    pub fn last_turn_input_tokens(&self) -> u32 {
-        self.last_turn_input_tokens.load(Ordering::Relaxed)
-    }
 
     /// Run one agentic turn over caller-supplied conversation history.
     ///
@@ -136,13 +132,32 @@ impl Agent {
         messages: &[ConversationMessage],
         cancel: CancellationToken,
     ) -> Result<AgentResponse, KovaError> {
+        self.run_with(
+            messages,
+            RunOptions {
+                cancel,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Like [`run`](Self::run), with a cancellation token and an [`Inbox`].
+    ///
+    /// Inbox messages are appended before each provider call and appear in
+    /// [`AgentResponse::new_messages`].
+    pub async fn run_with(
+        &self,
+        messages: &[ConversationMessage],
+        options: RunOptions,
+    ) -> Result<AgentResponse, KovaError> {
         let span = tracing::info_span!(
             "agent.run",
             otel.status_code = tracing::field::Empty,
             llm.stop_reason = tracing::field::Empty,
             llm.iterations = tracing::field::Empty,
         );
-        self.run_inner(messages, self.inference_config.clone(), cancel)
+        self.run_inner(messages, self.inference_config.clone(), options)
             .instrument(span)
             .await
     }
@@ -177,7 +192,7 @@ impl Agent {
                 .response_format
                 .or_else(|| self.inference_config.response_format.clone()),
         };
-        self.run_inner(messages, config, CancellationToken::new())
+        self.run_inner(messages, config, RunOptions::default())
             .instrument(span)
             .await
     }
@@ -243,19 +258,42 @@ impl Agent {
         messages: &'a [ConversationMessage],
         cancel: CancellationToken,
     ) -> impl futures::Stream<Item = Result<AgentEvent, KovaError>> + Send + 'a {
+        self.run_stream_with(
+            messages,
+            RunOptions {
+                cancel,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The streaming sibling of [`run_with`](Self::run_with). Each inbox
+    /// message is announced with [`AgentEvent::InputReceived`].
+    pub fn run_stream_with<'a>(
+        &'a self,
+        messages: &'a [ConversationMessage],
+        options: RunOptions,
+    ) -> impl futures::Stream<Item = Result<AgentEvent, KovaError>> + Send + 'a {
         async_stream::try_stream! {
+            let cancel = options.cancel.clone();
             let tool_defs = self.tool_registry.tool_definitions();
             let config = self.inference_config.clone();
 
             let mut working = self.seed_messages(messages);
             let new_start = working.len();
             let mut usage = UsageStats::default();
-            for iteration in 0..=self.max_iterations {
+            let mut llm_calls: u64 = 0;
+            let mut tool_rounds = 0;
+            loop {
                 if cancel.is_cancelled() {
                     Err(KovaError::Cancelled)?;
                 }
+                for message in options.take_input() {
+                    working.push(message.clone());
+                    yield AgentEvent::InputReceived { message };
+                }
                 self.check_context_budget(&working, &tool_defs)?;
-                let llm_calls = iteration as u64 + 1;
+                llm_calls += 1;
 
                 let start = std::time::Instant::now();
                 let stream_result = tokio::select! {
@@ -368,20 +406,21 @@ impl Agent {
                         acc.output_tokens.unwrap_or(0) as u64,
                     );
                 }
-                Self::accumulate_usage(
-                    &mut usage,
-                    Some(&UsageStats {
-                        input_tokens: acc.input_tokens.unwrap_or(0),
-                        output_tokens: acc.output_tokens.unwrap_or(0),
-                        total_tokens: acc.input_tokens.unwrap_or(0)
-                            + acc.output_tokens.unwrap_or(0),
-                        thinking_tokens: acc.thinking_tokens,
-                        cache_read_tokens: acc.cache_read_tokens,
-                        cache_creation_tokens: acc.cache_creation_tokens,
-                    }),
-                );
+                let call_usage = UsageStats {
+                    input_tokens: acc.input_tokens.unwrap_or(0),
+                    output_tokens: acc.output_tokens.unwrap_or(0),
+                    total_tokens: acc.input_tokens.unwrap_or(0)
+                        + acc.output_tokens.unwrap_or(0),
+                    thinking_tokens: acc.thinking_tokens,
+                    cache_read_tokens: acc.cache_read_tokens,
+                    cache_creation_tokens: acc.cache_creation_tokens,
+                };
+                Self::accumulate_usage(&mut usage, Some(&call_usage));
 
                 match acc.stop_reason {
+                    StopReason::ToolUse if tool_rounds == self.max_iterations => {
+                        return Err(KovaError::MaxIterations(self.max_iterations))?;
+                    }
                     StopReason::ToolUse => {
                         let content_blocks =
                             Self::build_tool_use_content(&acc.thinking_blocks, &acc.text, &acc.tool_calls);
@@ -433,23 +472,36 @@ impl Agent {
                             }
                         }
                         working.extend(tool_messages);
+                        tool_rounds += 1;
                     }
                     StopReason::EndTurn | StopReason::MaxTokens | StopReason::Unknown(_) => {
-                        if let Some(tokens) = acc.input_tokens {
-                            self.last_turn_input_tokens.store(tokens, Ordering::Relaxed);
+                        let Some(input) = options.wait_input().await else {
+                            return Err(KovaError::Cancelled)?;
+                        };
+                        // An empty assistant message is invalid mid-conversation.
+                        if input.is_empty() || !acc.text.is_empty() {
+                            working.push(ConversationMessage {
+                                role: Role::Assistant,
+                                content: vec![ContentBlock::Text {
+                                    text: acc.text.clone(),
+                                }],
+                            });
                         }
-                        working.push(ConversationMessage {
-                            role: Role::Assistant,
-                            content: vec![ContentBlock::Text {
-                                text: acc.text.clone(),
-                            }],
-                        });
+                        if !input.is_empty() {
+                            for message in input {
+                                working.push(message.clone());
+                                yield AgentEvent::InputReceived { message };
+                            }
+                            tool_rounds = 0;
+                            continue;
+                        }
                         yield AgentEvent::TurnCompleted {
                             response: AgentResponse {
                                 text: acc.text,
                                 new_messages: working.split_off(new_start),
                                 stop_reason: acc.stop_reason,
                                 usage,
+                                context_tokens: call_usage.prompt_tokens(),
                                 llm_calls,
                                 thinking: None,
                             },
@@ -458,22 +510,20 @@ impl Agent {
                     }
                 }
             }
-
-            Err(KovaError::MaxIterations(self.max_iterations))?;
         }
     }
 
     // ── Non-streaming agentic loop ────────────────────────────────────
 
-    // The first provider call is intentionally outside the loop so that
-    // max_iterations bounds the number of tool-execution rounds, not LLM calls.
-    // Total provider calls = max_iterations + 1 (the initial call is "free").
+    // `max_iterations` bounds tool rounds, so a turn makes at most
+    // `max_iterations + 1` provider calls per batch of input.
     async fn run_inner(
         &self,
         messages: &[ConversationMessage],
         config: InferenceConfig,
-        cancel: CancellationToken,
+        options: RunOptions,
     ) -> Result<AgentResponse, KovaError> {
+        let cancel = &options.cancel;
         let tool_defs = self.tool_registry.tool_definitions();
 
         // Working set: system prompt + caller history + everything this turn
@@ -481,25 +531,30 @@ impl Agent {
         let mut working = self.seed_messages(messages);
         let new_start = working.len();
         let mut usage = UsageStats::default();
+        let mut llm_calls: u64 = 0;
+        let mut tool_rounds = 0;
 
-        self.check_context_budget(&working, &tool_defs)?;
-        let mut response = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(KovaError::Cancelled),
-            r = self.timed_chat_completion(&working, &tool_defs, &config) => r?,
-        };
-        Self::accumulate_usage(&mut usage, response.usage.as_ref());
+        loop {
+            working.extend(options.take_input());
+            self.check_context_budget(&working, &tool_defs)?;
+            let response = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(KovaError::Cancelled),
+                r = self.timed_chat_completion(&working, &tool_defs, &config) => r?,
+            };
+            Self::accumulate_usage(&mut usage, response.usage.as_ref());
+            llm_calls += 1;
 
-        let mut llm_calls: u64 = 1;
-
-        for _iteration in 0..self.max_iterations {
             match response.stop_reason {
+                StopReason::ToolUse if tool_rounds == self.max_iterations => {
+                    return Err(KovaError::MaxIterations(self.max_iterations));
+                }
                 StopReason::ToolUse => {
+                    let tool_uses = Self::extract_tool_uses(&response.content);
                     working.push(ConversationMessage {
                         role: Role::Assistant,
-                        content: response.content.clone(),
+                        content: response.content,
                     });
-                    let tool_uses = Self::extract_tool_uses(&response.content);
                     // Dropping the in-flight futures on cancel kills any
                     // spawned tool processes (`kill_on_drop`).
                     let tool_messages = tokio::select! {
@@ -508,45 +563,44 @@ impl Agent {
                         msgs = self.execute_tools(tool_uses) => msgs,
                     };
                     working.extend(tool_messages);
-
-                    self.check_context_budget(&working, &tool_defs)?;
-                    response = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return Err(KovaError::Cancelled),
-                        r = self.timed_chat_completion(&working, &tool_defs, &config) => r?,
-                    };
-                    Self::accumulate_usage(&mut usage, response.usage.as_ref());
-                    llm_calls += 1;
+                    tool_rounds += 1;
                 }
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::Unknown(_) => {
+                    let Some(input) = options.wait_input().await else {
+                        return Err(KovaError::Cancelled);
+                    };
+                    let text = Self::collect_text(&response.content);
+                    if input.is_empty() || !text.is_empty() {
+                        working.push(ConversationMessage {
+                            role: Role::Assistant,
+                            content: response.content,
+                        });
+                    }
+                    if !input.is_empty() {
+                        working.extend(input);
+                        tool_rounds = 0;
+                        continue;
+                    }
                     let span = tracing::Span::current();
                     span.record("llm.stop_reason", response.stop_reason.as_str());
                     span.record("llm.iterations", llm_calls);
-                    if let Some(u) = &response.usage {
-                        self.last_turn_input_tokens
-                            .store(u.input_tokens, Ordering::Relaxed);
-                    }
-                    let text = Self::collect_text(&response.content);
-                    working.push(ConversationMessage {
-                        role: Role::Assistant,
-                        content: response.content,
-                    });
                     return Ok(AgentResponse {
                         text,
                         new_messages: working.split_off(new_start),
                         stop_reason: response.stop_reason,
                         usage,
+                        context_tokens: response
+                            .usage
+                            .as_ref()
+                            .map(UsageStats::prompt_tokens)
+                            .unwrap_or(0),
                         llm_calls,
                         thinking: response.thinking,
                     });
                 }
             }
         }
-
-        Err(KovaError::MaxIterations(self.max_iterations))
     }
-
-    // ── Streaming agentic loop ────────────────────────────────────────
 
     // ── Provider helpers ──────────────────────────────────────────────
 
@@ -779,6 +833,7 @@ impl Agent {
         let futures: Vec<_> = tool_uses
             .into_iter()
             .map(|(tool_use_id, tool_name, input)| {
+                let ctx = ToolContext::new(&tool_use_id);
                 let sem = Arc::clone(&semaphore);
                 let reg = registry.clone();
                 let approval = approval_handler.clone();
@@ -861,7 +916,7 @@ impl Agent {
                                 if let Some(ref h) = hook {
                                     h.on_tool_start(&tool_name, &input).await;
                                 }
-                                let (content, err_flag) = match tool.execute(input).await {
+                                let (content, err_flag) = match tool.call(&ctx, input).await {
                                     Ok(result) => (result.content, result.is_error),
                                     Err(err) => {
                                         tracing::Span::current().record("otel.status_code", "ERROR");

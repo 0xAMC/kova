@@ -12,6 +12,7 @@ fn all_public_types_are_send_sync() {
     // Core agent types
     assert_send_sync::<kova_sdk::agent::Agent>();
     assert_send_sync::<kova_sdk::agent::AgentBuilder>();
+    assert_send_sync::<kova_sdk::agent::RunOptions>();
 
     // Provider types
     assert_send_sync::<kova_sdk::provider::openai::OpenAiCompatibleProvider>();
@@ -19,6 +20,7 @@ fn all_public_types_are_send_sync() {
 
     // Tool registry
     assert_send_sync::<kova_sdk::tool::registry::ToolRegistry>();
+    assert_send_sync::<kova_sdk::tool::ToolContext>();
 
     // MCP client
     assert_send_sync::<kova_sdk::mcp::McpClient>();

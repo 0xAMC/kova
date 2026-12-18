@@ -31,21 +31,20 @@ run(messages)   // caller-owned history in
   │
   ├─ working = system_prompt + messages
   │
-  └─ loop (up to max_iterations + 1 total provider calls):
+  └─ loop (up to max_iterations tool rounds):
+       ├─ append inbox.take() to working
        ├─ context-budget guard (heuristic) → Err(ContextBudgetExceeded) if over
        ├─ provider.chat_completion(working, tool_defs, config)
        │
-       ├─ StopReason::ToolUse?
+       ├─ StopReason::ToolUse?  (over max_iterations → Err(KovaError::MaxIterations))
        │    ├─ append assistant message (tool-use blocks) to working
        │    ├─ execute tools concurrently (Semaphore, default cap 10)
        │    ├─ append each ToolResult as Role::Tool message
        │    └─ continue loop
        │
-       ├─ StopReason::EndTurn | MaxTokens | Unknown?
-       │    ├─ record input_tokens in last_turn_input_tokens (AtomicU32) if reported
-       │    └─ return AgentResponse { text, new_messages, usage, … }
-       │
-       └─ loop limit hit → Err(KovaError::MaxIterations)
+       └─ StopReason::EndTurn | MaxTokens | Unknown?
+            ├─ inbox.wait() returned messages → append them, reset the round count, continue
+            └─ return AgentResponse { text, new_messages, usage, context_tokens, … }
 ```
 
 `run_stream` is the pull-based sibling: same loop over `chat_completion_stream`, yielding `AgentEvent`s (`TextDelta` / `ThinkingDelta` / `ToolCall*` / `TurnCompleted`) instead of forwarding to a handler.
@@ -122,7 +121,11 @@ as error `ToolResult`s so the model can recover, not as transport `KovaError`s.
 
 ## Cancellation
 
-`run_cancellable` / `run_stream_cancellable` thread a `CancellationToken` through the loop, raced against the in-flight provider call and each tool execution via `tokio::select!`. A cancellation mid-tool-execution relies on the tool's own future being dropped promptly — for the shell tool this matters because a dropped future must still reap the child process, which is why it's spawned with `kill_on_drop(true)` rather than left to `Drop::drop` on the `Child` handle (which does not by itself kill the process). A cancelled turn returns `KovaError::Cancelled` and produces no messages, so callers never have to reconcile a partial turn against their history.
+`RunOptions::cancel` (and the `run_cancellable` / `run_stream_cancellable` shorthands) thread a `CancellationToken` through the loop, raced against the in-flight provider call and each tool execution via `tokio::select!`. A cancellation mid-tool-execution relies on the tool's own future being dropped promptly — for the shell tool this matters because a dropped future must still reap the child process, which is why it's spawned with `kill_on_drop(true)` rather than left to `Drop::drop` on the `Child` handle (which does not by itself kill the process). A cancelled turn returns `KovaError::Cancelled` and produces no messages, so callers never have to reconcile a partial turn against their history.
+
+## Mid-turn Input
+
+A run can be given an `Inbox`. The loop is the only place that knows when new input is safe to add — between a tool round's results and the next provider call, or after the model ends its turn — so kova owns the timing and the host owns the content. `take()` covers the first point and `wait()` the second. `wait()` is what lets a host hold a turn open for background work: kova awaits it (racing cancellation) and either continues with a fresh round budget or finishes. Orchestration itself stays with the host.
 
 ## Embeddings
 
@@ -164,7 +167,6 @@ Internal synchronisation primitives:
 | `ToolRegistry` | `RwLock` | Many concurrent reads, infrequent writes |
 | `McpClient` | `Mutex` | Ordered JSON-RPC request/response |
 | Tool parallelism | `Semaphore` | Bounded fan-out |
-| `last_turn_input_tokens` | `AtomicU32` | Lock-free token counter read from any thread |
 
 ## Telemetry Design
 

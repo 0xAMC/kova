@@ -60,6 +60,10 @@ agent.run_stream(messages) -> impl Stream<Item = Result<AgentEvent, KovaError>>
 // with KovaError::Cancelled; no messages are produced.
 agent.run_cancellable(messages, cancel: CancellationToken) -> Result<AgentResponse, KovaError>
 agent.run_stream_cancellable(messages, cancel: CancellationToken) -> impl Stream<...>
+
+// Cancellation plus an Inbox for messages that arrive mid-turn.
+agent.run_with(messages, options: RunOptions) -> Result<AgentResponse, KovaError>
+agent.run_stream_with(messages, options: RunOptions) -> impl Stream<...>
 ```
 
 ```rust
@@ -68,6 +72,7 @@ pub struct AgentResponse {
     pub new_messages: Vec<ConversationMessage>, // everything the turn produced — persist this
     pub stop_reason: StopReason,
     pub usage: UsageStats,                     // summed across all provider calls in the turn
+    pub context_tokens: u32,                   // prompt size of the final call, cached tokens included
     pub llm_calls: u64,
     pub thinking: Option<String>,
 }
@@ -81,6 +86,20 @@ let response = agent.run(&history).await?;
 history.extend(response.new_messages);
 ```
 
+### Mid-turn input
+
+```rust
+#[async_trait]
+pub trait Inbox: Send + Sync {
+    // Appended before the next provider call. Must not block.
+    fn take(&self) -> Vec<ConversationMessage>;
+    // The model ended its turn: messages continue it, an empty list finishes it.
+    async fn wait(&self) -> Vec<ConversationMessage>;
+}
+
+let options = RunOptions { inbox: Some(inbox), ..Default::default() };
+let response = agent.run_with(&history, options).await?;
+```
 
 ## Providers
 

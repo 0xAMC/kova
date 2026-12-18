@@ -113,6 +113,7 @@ Two more knobs for production turns:
 
 - **Context budgets** — `AgentBuilder::context_budget(max_prompt_tokens)` checks an offline heuristic before every provider call and fails fast with `KovaError::ContextBudgetExceeded` instead of shipping a request the provider will reject.
 - **Cancellation** — `run_cancellable` / `run_stream_cancellable` take a `CancellationToken` (re-exported in the prelude) and abort mid-provider-call or mid-tool-execution, killing any spawned tool processes, with no partial messages left behind.
+- **Mid-turn input** — give `run_with` / `run_stream_with` an `Inbox` and messages that arrive while the agent works are added before its next model call; the inbox can also hold a finished turn open for more.
 
 ## Structured Output & Embeddings
 
