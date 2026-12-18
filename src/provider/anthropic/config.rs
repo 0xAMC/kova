@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::provider::config::DEFAULT_TIMEOUT;
+
 /// Configuration for the native Anthropic (Messages API) provider.
 #[derive(Debug, Clone)]
 pub struct AnthropicProviderConfig {
@@ -10,7 +12,8 @@ pub struct AnthropicProviderConfig {
     /// API key sent as `x-api-key`. `None` only makes sense against proxies
     /// that inject their own auth.
     pub api_key: Option<String>,
-    /// Per-request timeout (default 300s — thinking models can run long).
+    /// Longest silence to accept from the provider (default 300 s). An answer
+    /// that keeps arriving may take longer.
     pub timeout: Duration,
     /// `max_tokens` used when the request's `InferenceConfig` doesn't set one.
     /// The Messages API requires it on every request (default 32_000).
@@ -36,7 +39,7 @@ impl AnthropicProviderConfig {
             base_url: "https://api.anthropic.com".to_string(),
             model: model.into(),
             api_key: None,
-            timeout: Duration::from_secs(300),
+            timeout: DEFAULT_TIMEOUT,
             default_max_tokens: 32_000,
             adaptive_thinking: true,
             effort: None,

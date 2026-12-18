@@ -1,6 +1,32 @@
 use std::time::Duration;
 
+use bytes::Bytes;
+use futures::{Stream, StreamExt};
+
 use crate::error::KovaError;
+
+/// The HTTP client of a provider. `silence` limits the wait for the next bytes,
+/// never the whole answer: a long one is as long as the model has something to say.
+pub(crate) fn client(silence: Duration) -> Result<reqwest::Client, KovaError> {
+    reqwest::Client::builder()
+        .read_timeout(silence)
+        .build()
+        .map_err(|e| KovaError::provider_invalid(format!("Failed to build HTTP client: {e}")))
+}
+
+/// The body of a streamed answer. Running into the `silence` limit is told
+/// apart from a broken connection.
+pub(crate) fn body_stream(
+    response: reqwest::Response,
+    silence: Duration,
+) -> impl Stream<Item = Result<Bytes, KovaError>> + Send + 'static {
+    response.bytes_stream().map(move |chunk| {
+        chunk.map_err(|e| match e.is_timeout() {
+            true => KovaError::Timeout(silence),
+            false => KovaError::Stream(format!("Connection error: {e}")),
+        })
+    })
+}
 
 /// Map a `reqwest` send error to an [`KovaError`].
 ///

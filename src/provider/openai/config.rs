@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::provider::config::ProviderConfig;
+use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
 const DEFAULT_MODELS_PATH: &str = "/v1/models";
-pub(super) const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
 /// Configuration for the OpenAI-compatible provider.
 ///
@@ -20,7 +19,8 @@ pub struct OpenAiProviderConfig {
     pub model: String,
     /// Optional API key for `Authorization: Bearer` authentication.
     pub api_key: Option<String>,
-    /// Request timeout duration.
+    /// Longest silence to accept from the provider (default 300 s). An answer
+    /// that keeps arriving may take longer.
     pub timeout: Duration,
     /// Maximum tokens for completions.
     pub max_tokens: Option<u32>,
@@ -45,7 +45,7 @@ impl OpenAiProviderConfig {
             base_url: base_url.into(),
             model: model.into(),
             api_key: None,
-            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            timeout: DEFAULT_TIMEOUT,
             max_tokens: None,
             temperature: None,
             chat_completions_path: DEFAULT_CHAT_COMPLETIONS_PATH.to_string(),

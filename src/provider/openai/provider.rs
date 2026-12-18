@@ -13,7 +13,7 @@ use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{error_from_response, map_request_error};
+use crate::provider::http::{body_stream, client, error_from_response, map_request_error};
 
 pub struct OpenAiCompatibleProvider {
     client: Client,
@@ -22,10 +22,7 @@ pub struct OpenAiCompatibleProvider {
 
 impl OpenAiCompatibleProvider {
     pub fn new(config: OpenAiProviderConfig) -> Result<Self, KovaError> {
-        let client = Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|e| KovaError::Connection(e.to_string()))?;
+        let client = client(config.timeout)?;
         Ok(Self { client, config })
     }
 
@@ -158,7 +155,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 return Err(err);
             }
 
-            Ok(sse_byte_stream_to_events(response.bytes_stream()))
+            Ok(sse_byte_stream_to_events(body_stream(
+                response,
+                self.config.timeout,
+            )))
         }
         .instrument(span)
         .await
@@ -215,7 +215,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
 mod tests {
     use super::*;
     use crate::models::{ContentBlock, Role};
+    use futures::StreamExt;
     use serde_json::json;
+    use std::time::Duration;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -235,6 +237,64 @@ mod tests {
             temperature: Some(0.7),
             ..Default::default()
         }
+    }
+
+    /// A server that answers with `words` stream chunks, one every 100 ms, and
+    /// then says nothing more. `None` never answers at all.
+    async fn slow_server(words: Option<usize>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            if let Some(words) = words {
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for _ in 0..words {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let chunk = json!({
+                        "id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                        "choices": [{ "index": 0, "delta": { "content": "w" }, "finish_reason": null }]
+                    });
+                    let line = format!("data: {chunk}\n\n");
+                    if socket.write_all(line.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn the_timeout_limits_silence_not_the_whole_answer() {
+        const LIMIT: Duration = Duration::from_millis(500);
+        let provider = |url: String| {
+            let config = OpenAiProviderConfig::new(url, "m").with_timeout(LIMIT);
+            OpenAiCompatibleProvider::new(config).unwrap()
+        };
+
+        let talking = provider(slow_server(Some(12)).await);
+        let events: Vec<_> = talking
+            .chat_completion_stream(&sample_messages(), &[], &sample_config())
+            .await
+            .unwrap()
+            .take(20)
+            .collect()
+            .await;
+        let words = events.iter().filter(|e| e.is_ok()).count();
+        assert_eq!(words, 12, "an answer may outlast the limit: {events:?}");
+        assert!(
+            matches!(events[12..], [Err(KovaError::Timeout(LIMIT))]),
+            "one error ends the stream: {events:?}"
+        );
+
+        let silent = provider(slow_server(None).await)
+            .chat_completion_stream(&sample_messages(), &[], &sample_config())
+            .await;
+        assert!(matches!(silent, Err(KovaError::Timeout(LIMIT))));
     }
 
     fn sample_response_json() -> serde_json::Value {

@@ -13,7 +13,7 @@ use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{error_from_response, map_request_error};
+use crate::provider::http::{body_stream, client, error_from_response, map_request_error};
 
 /// Native Anthropic (Messages API) provider with automatic prompt caching
 /// and adaptive-thinking support.
@@ -24,10 +24,7 @@ pub struct AnthropicProvider {
 
 impl AnthropicProvider {
     pub fn new(config: AnthropicProviderConfig) -> Result<Self, KovaError> {
-        let client = Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|e| KovaError::Connection(e.to_string()))?;
+        let client = client(config.timeout)?;
         Ok(Self { client, config })
     }
 
@@ -134,7 +131,10 @@ impl LlmProvider for AnthropicProvider {
                 return Err(err);
             }
 
-            Ok(sse_byte_stream_to_events(response.bytes_stream()))
+            Ok(sse_byte_stream_to_events(body_stream(
+                response,
+                self.config.timeout,
+            )))
         }
         .instrument(span)
         .await

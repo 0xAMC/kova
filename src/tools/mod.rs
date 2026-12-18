@@ -41,6 +41,7 @@
 
 mod fs;
 mod policy;
+mod process;
 mod shell;
 #[cfg(feature = "web-tools")]
 mod web;

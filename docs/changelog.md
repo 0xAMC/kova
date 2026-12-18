@@ -2,6 +2,18 @@
 
 All notable changes to the `kova-sdk` library are documented here.
 
+## 0.11.1 — Stopping means stopping
+
+### Fixed
+- **A stopped or timed-out `shell` command takes everything it started with it** (Unix). Only `sh` itself used to be killed, so `cargo build && cargo test` carried on in the background after the model had been told it was killed. A command that ends by itself may still leave a background process running.
+- A provider stream ends with its first error. After a timeout it used to yield the same error forever, so a consumer that kept reading never finished.
+- Running into the timeout in the middle of a stream is reported as `KovaError::Timeout`, not as a connection error.
+
+### Changed (behavior)
+- **The provider `timeout` limits silence, not the whole answer.** It restarts with every byte received, so a long answer is no longer cut off while it is still arriving. A request that isn't streamed is silent until it is done, so there it still bounds the whole answer.
+- Every provider defaults to 300 seconds. It was 30 for OpenAI-compatible providers, 60 for Gemini and Bedrock, and 120 for Ollama.
+- `shell` commands run in a session of their own, without a terminal. A program that wants to ask for a password (`sudo`, `ssh`) fails at once instead of waiting, and Ctrl-C in the host's terminal no longer reaches the command: the host stops it by dropping the call, so it should handle the signal.
+
 ## 0.11.0 — Mid-turn input
 
 ### Added

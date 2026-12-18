@@ -1,8 +1,8 @@
 //! The `shell` tool: run a command via `sh -c` in the workspace directory.
 //!
 //! Output is head+tail truncated and byte-capped so a runaway command cannot
-//! exhaust memory or the next prompt's context window. The child is killed if it
-//! exceeds [`ToolPolicy::shell_timeout`](super::ToolPolicy).
+//! exhaust memory or the next prompt's context window. The command and everything
+//! it started are killed if it exceeds [`ToolPolicy::shell_timeout`](super::ToolPolicy).
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::policy::ToolPolicy;
-use super::{req_str, tool_error, tool_result};
+use super::{process, req_str, tool_error, tool_result};
 use crate::error::KovaError;
 use crate::models::ToolResult;
 use crate::tool::Tool;
@@ -69,7 +69,8 @@ impl Tool for ShellTool {
     }
     fn description(&self) -> &str {
         "Execute a shell command via `sh -c` in the workspace directory. \
-         Output is truncated when very long; long-running commands are killed on timeout."
+         Output is truncated when very long; long-running commands are killed on timeout. \
+         There is no terminal, so nothing can prompt for input."
     }
     fn parameters_schema(&self) -> Value {
         json!({
@@ -94,14 +95,16 @@ impl Tool for ShellTool {
         if let Some(root) = &self.policy.workspace_root {
             cmd.current_dir(root);
         }
-        let child = match cmd.spawn() {
-            Ok(c) => c,
+        let (child, session) = match process::spawn(&mut cmd) {
+            Ok(started) => started,
             Err(e) => return Ok(tool_error(format!("Cannot run shell: {e}"))),
         };
         match tokio::time::timeout(self.policy.shell_timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) => Ok(tool_result(truncate_output(&format_output(&output)))),
+            Ok(Ok(output)) => {
+                session.finished();
+                Ok(tool_result(truncate_output(&format_output(&output))))
+            }
             Ok(Err(e)) => Ok(tool_error(format!("Cannot run shell: {e}"))),
-            // Dropping the timed-out future kills the child (kill_on_drop).
             Err(_) => Ok(tool_error(format!(
                 "Command timed out after {}s and was killed",
                 self.policy.shell_timeout.as_secs()
@@ -153,6 +156,75 @@ mod tests {
         let result = tool.execute(json!({ "command": "sleep 5" })).await.unwrap();
         assert!(result.is_error);
         assert!(result.content.contains("timed out"));
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Whether the process whose id is in `file` goes away.
+    #[cfg(unix)]
+    async fn ends(file: &std::path::Path) -> bool {
+        let pid = std::fs::read_to_string(file).unwrap();
+        for _ in 0..50 {
+            if !alive(&pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        std::process::Command::new("kill")
+            .args(["-9", pid.trim()])
+            .status()
+            .unwrap();
+        false
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_command_stops_what_it_started() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let tool = |timeout| {
+            ShellTool::new(Arc::new(ToolPolicy {
+                workspace_root: Some(tmp.path().to_path_buf()),
+                shell_timeout: timeout,
+                ..ToolPolicy::default()
+            }))
+        };
+
+        let late = tool(Duration::from_millis(500))
+            .execute(json!({ "command": "sleep 60 & echo $! > late; wait; echo done" }))
+            .await
+            .unwrap();
+        assert!(late.content.contains("timed out"));
+        assert!(ends(&tmp.path().join("late")).await, "after a timeout");
+
+        let dropped = tool(Duration::from_secs(60));
+        let run = dropped.execute(json!({ "command": "sleep 60 & echo $! > dropped; wait" }));
+        let _ = tokio::time::timeout(Duration::from_millis(500), run).await;
+        assert!(ends(&tmp.path().join("dropped")).await, "after a cancel");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_command_may_leave_a_server_running() {
+        let tool = ShellTool::new(Arc::new(ToolPolicy::default()));
+        let result = tool
+            .execute(json!({ "command": "sleep 60 >/dev/null 2>&1 & echo pid=$!" }))
+            .await
+            .unwrap();
+        let pid = result.content.split("pid=").nth(1).unwrap();
+        let pid = pid.lines().next().unwrap();
+        assert!(alive(pid));
+        std::process::Command::new("kill")
+            .arg(pid)
+            .status()
+            .unwrap();
     }
 
     #[test]

@@ -35,7 +35,8 @@ pub struct ToolPolicy {
     /// Use this to fence off the host's own configuration and secrets so the
     /// model cannot, for instance, edit a config file to widen its own approvals.
     pub protected_paths: Vec<PathBuf>,
-    /// Wall-clock limit for one `shell` invocation; the child is killed on expiry.
+    /// Wall-clock limit for one `shell` invocation; on expiry the command is
+    /// killed along with everything it started.
     pub shell_timeout: Duration,
     /// Guardrails for the network-facing tools (`fetch_webpage` and anything
     /// built on `fetch_text`).

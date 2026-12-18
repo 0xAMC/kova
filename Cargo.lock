@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "kova-sdk"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1573,6 +1573,7 @@ dependencies = [
  "futures",
  "glob",
  "htmd",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-stdout",

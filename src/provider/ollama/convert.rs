@@ -337,7 +337,7 @@ pub(crate) fn format_stream_chunk(resp: OllamaResponse) -> Vec<StreamEvent> {
 // OllamaResponse object. The stream closes after the chunk with `done: true`.
 
 pub(crate) fn ndjson_byte_stream_to_events(
-    byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    byte_stream: impl Stream<Item = Result<bytes::Bytes, KovaError>> + Send + 'static,
 ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, KovaError>> + Send>> {
     line_stream_to_events(byte_stream, |line| {
         let line = line.trim();
