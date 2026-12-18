@@ -497,7 +497,7 @@ pub(crate) fn format_stream_events(chunk: GeminiResponse) -> Vec<StreamEvent> {
 // without sending a `[DONE]` sentinel (unlike OpenAI).
 
 pub(crate) fn sse_byte_stream_to_events(
-    byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    byte_stream: impl Stream<Item = Result<bytes::Bytes, KovaError>> + Send + 'static,
 ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, KovaError>> + Send>> {
     line_stream_to_events(byte_stream, |line| match parse_sse_line(line) {
         SseLine::Done => LineOutcome::Done,

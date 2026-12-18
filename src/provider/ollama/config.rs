@@ -1,11 +1,10 @@
 use std::time::Duration;
 
-use crate::provider::config::ProviderConfig;
+use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 use super::types::OllamaThink;
 
 const DEFAULT_BASE_URL: &str = "http://localhost:11434";
-pub(super) const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 /// Configuration for the Ollama provider.
 ///
@@ -29,7 +28,8 @@ pub struct OllamaProviderConfig {
     pub base_url: String,
     /// Ollama model identifier, e.g. `"llama3.2"`, `"qwen3"`, `"deepseek-r1"`.
     pub model: String,
-    /// Request timeout. Defaults to 120 s (local inference can be slow).
+    /// Longest silence to accept from the provider (default 300 s). An answer
+    /// that keeps arriving may take longer.
     pub timeout: Duration,
     /// How long to keep the model loaded after inference, e.g. `"5m"` or `"0"`.
     pub keep_alive: Option<String>,
@@ -46,7 +46,7 @@ impl OllamaProviderConfig {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: model.into(),
-            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            timeout: DEFAULT_TIMEOUT,
             keep_alive: None,
             think: None,
             extra_options: None,

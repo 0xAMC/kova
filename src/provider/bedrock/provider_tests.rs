@@ -214,9 +214,9 @@ async fn test_credential_resolution_failure_returns_provider_error() {
 }
 
 #[test]
-fn test_default_timeout_is_60_seconds() {
+fn test_default_timeout_is_300_seconds() {
     let config = BedrockProviderConfig::new("us-east-1", "test-model");
     use crate::provider::config::ProviderConfig;
-    assert_eq!(config.timeout, Duration::from_secs(60));
-    assert_eq!(config.timeout(), Duration::from_secs(60));
+    assert_eq!(config.timeout, Duration::from_secs(300));
+    assert_eq!(config.timeout(), Duration::from_secs(300));
 }

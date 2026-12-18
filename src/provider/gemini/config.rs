@@ -1,10 +1,9 @@
 use std::time::Duration;
 
-use crate::provider::config::ProviderConfig;
+use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 const DEFAULT_API_VERSION: &str = "v1beta";
-pub(super) const DEFAULT_TIMEOUT_SECS: u64 = 60;
 
 /// Configuration for the Google Gemini provider.
 ///
@@ -18,7 +17,8 @@ pub struct GeminiProviderConfig {
     pub model: String,
     /// API key for `x-goog-api-key` authentication.
     pub api_key: Option<String>,
-    /// Request timeout duration. Defaults to 60 seconds.
+    /// Longest silence to accept from the provider (default 300 s). An answer
+    /// that keeps arriving may take longer.
     pub timeout: Duration,
     /// API version path segment. Defaults to `"v1beta"`.
     pub api_version: String,
@@ -34,7 +34,7 @@ impl GeminiProviderConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: model.into(),
             api_key: None,
-            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            timeout: DEFAULT_TIMEOUT,
             api_version: DEFAULT_API_VERSION.to_string(),
             thinking_budget: None,
         }

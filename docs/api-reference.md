@@ -111,7 +111,7 @@ use std::time::Duration;
 
 let config = OpenAiProviderConfig::new("https://api.openai.com", "gpt-4")
     .with_api_key("sk-...")
-    .with_timeout(Duration::from_secs(60))
+    .with_timeout(Duration::from_secs(600))
     .with_max_tokens(4096)
     .with_temperature(0.7)
     // OpenAI o-series reasoning models:
@@ -129,7 +129,7 @@ let provider = Arc::new(OpenAiCompatibleProvider::new(config)?);
 | `base_url` | required | API base URL |
 | `model` | required | Model identifier |
 | `api_key` | `None` | Bearer token |
-| `timeout` | 30s | Request timeout |
+| `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `max_tokens` | `None` | Max completion tokens |
 | `temperature` | `None` | Sampling temperature |
 | `chat_completions_path` | `/v1/chat/completions` | Chat endpoint path |
@@ -164,7 +164,7 @@ tool loops with extended thinking. `count_tokens` calls the native
 | `base_url` | `https://api.anthropic.com` | API base URL |
 | `model` | required | Model identifier, e.g. `"claude-opus-4-8"` |
 | `api_key` | `None` | Sent as `x-api-key` |
-| `timeout` | 300s | Request timeout (thinking models can run long) |
+| `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `default_max_tokens` | 32000 | Used when the request's `InferenceConfig` sets no `max_tokens` — the Messages API requires one |
 | `adaptive_thinking` | `true` | Sends `thinking: {"type": "adaptive"}` |
 | `effort` | `None` | `output_config.effort`: `"low"` / `"medium"` / `"high"` / `"xhigh"` / `"max"` |
@@ -207,7 +207,7 @@ let config = BedrockProviderConfig::new("us-east-1", "anthropic.claude-sonnet-4-
 | `access_key_id` | `None` | Explicit access key |
 | `secret_access_key` | `None` | Explicit secret key |
 | `session_token` | `None` | STS session token |
-| `timeout` | 60s | Request timeout |
+| `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `endpoint_url` | `None` | Override endpoint |
 | `additional_model_request_fields` | `None` | Arbitrary JSON passed as `additionalModelRequestFields` |
 
@@ -219,7 +219,7 @@ use std::time::Duration;
 
 let config = GeminiProviderConfig::new("gemini-2.0-flash")
     .with_api_key("AIza...")
-    .with_timeout(Duration::from_secs(60))
+    .with_timeout(Duration::from_secs(600))
     // Override base URL for testing with a mock server:
     .with_base_url("http://localhost:8080")
     // Override API version (defaults to "v1beta"):
@@ -238,7 +238,7 @@ let provider = Arc::new(GeminiProvider::new(config)?);
 |-------|---------|-------------|
 | `model` | required | Gemini model ID, e.g. `"gemini-2.0-flash"` |
 | `api_key` | `None` | Sent as `x-goog-api-key` header |
-| `timeout` | 60s | Request timeout |
+| `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `base_url` | `https://generativelanguage.googleapis.com` | API base URL |
 | `api_version` | `"v1beta"` | URL path segment before `/models/` |
 | `thinking_budget` | `None` (disabled) | Token budget for extended thinking: `-1` unlimited, `0` off, positive = cap |
@@ -257,7 +257,7 @@ let provider = Arc::new(OllamaProvider::new(config)?);
 // Remote instance
 let config = OllamaProviderConfig::new("llama3.2")
     .with_base_url("http://my-server:11434")
-    .with_timeout(Duration::from_secs(180))
+    .with_timeout(Duration::from_secs(600))
     .with_keep_alive("10m");
 
 // Thinking-capable model (qwen3, deepseek-r1, etc.)
@@ -277,7 +277,7 @@ let config = OllamaProviderConfig::new("llama3.2")
 |-------|---------|-------------|
 | `model` | required | Ollama model identifier, e.g. `"llama3.2"`, `"qwen3"`, `"deepseek-r1"` |
 | `base_url` | `http://localhost:11434` | Ollama server URL |
-| `timeout` | 120s | Request timeout (local inference can be slow) |
+| `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `keep_alive` | `None` | Model keep-alive duration, e.g. `"5m"` or `"0"` to unload immediately |
 | `think` | `None` | `OllamaThink::Enabled` / `High` / `Medium` / `Low` — requires a thinking model |
 | `extra_options` | `None` | Merged into the `options` object (e.g. `top_k`, `seed`, `num_ctx`) |
@@ -436,7 +436,7 @@ let agent = builder.build()?;
 |-------|--------|
 | `workspace_root: Option<PathBuf>` | Confines file reads/writes; relative paths resolve here; `shell` cwd. `None` = unconfined |
 | `protected_paths: Vec<PathBuf>` | Directories the file tools may never touch (host config, secrets) |
-| `shell_timeout: Duration` | Wall-clock cap per `shell` call; the child is killed on expiry |
+| `shell_timeout: Duration` | Wall-clock cap per `shell` call; on expiry the command is killed along with everything it started |
 | `web: WebPolicy` | `allow_private_hosts`, `https_only`, `allowed_urls`/`denied_urls` globs, byte/char caps, `default_format`, `user_agent` |
 
 The tools are **config-agnostic**: all constraints come from `ToolPolicy`, so a
@@ -599,7 +599,7 @@ match result {
     Err(KovaError::Connection(msg))                  => { /* Network unreachable */ }
     Err(KovaError::ToolExecution { tool_name, .. })  => { /* Tool panicked/failed */ }
     Err(KovaError::ToolNotFound(name))               => { /* LLM called unknown tool */ }
-    Err(KovaError::Timeout(duration))                => { /* Request timed out */ }
+    Err(KovaError::Timeout(duration))                => { /* The provider went silent */ }
     Err(KovaError::Mcp(msg))                         => { /* MCP protocol error */ }
     Err(KovaError::Build(msg))                       => { /* Builder misconfiguration */ }
     Err(KovaError::Stream(msg))                      => { /* Streaming error */ }

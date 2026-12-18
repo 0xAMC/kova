@@ -255,7 +255,7 @@ impl StreamState {
 /// can round-trip it with its signature), and a final `UsageEvent` +
 /// `StopEvent` from `message_delta`.
 pub(super) fn sse_byte_stream_to_events(
-    byte_stream: impl Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    byte_stream: impl Stream<Item = Result<bytes::Bytes, KovaError>> + Send + 'static,
 ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, KovaError>> + Send>> {
     let mut state = StreamState {
         blocks: Vec::new(),
@@ -734,7 +734,7 @@ mod tests {
             "event: message_stop\n",
             "data: {\"type\":\"message_stop\"}\n\n",
         );
-        let chunks: Vec<Result<bytes::Bytes, reqwest::Error>> =
+        let chunks: Vec<Result<bytes::Bytes, KovaError>> =
             vec![Ok(bytes::Bytes::from_static(body.as_bytes()))];
         let stream = sse_byte_stream_to_events(futures::stream::iter(chunks));
         let events: Vec<_> = stream.map(|e| e.unwrap()).collect().await;

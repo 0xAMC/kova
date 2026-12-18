@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use crate::provider::config::ProviderConfig;
-
-pub(super) const DEFAULT_TIMEOUT_SECS: u64 = 60;
+use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 /// Percent-encode a string for use in a URL path segment.
 ///
@@ -33,6 +31,8 @@ pub struct BedrockProviderConfig {
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
     pub session_token: Option<String>,
+    /// Longest silence to accept from the provider (default 300 s). An answer
+    /// that keeps arriving may take longer.
     pub timeout: Duration,
     pub endpoint_url: Option<String>,
     /// Passed verbatim as `additionalModelRequestFields` in the Converse API request.
@@ -60,7 +60,7 @@ impl BedrockProviderConfig {
             access_key_id: None,
             secret_access_key: None,
             session_token: None,
-            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            timeout: DEFAULT_TIMEOUT,
             endpoint_url: None,
             additional_model_request_fields: None,
             cache: false,

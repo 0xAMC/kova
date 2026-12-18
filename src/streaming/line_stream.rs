@@ -40,19 +40,16 @@ struct State<F> {
 /// so a multi-byte UTF-8 character split across network chunks is never
 /// corrupted, and consuming a line is O(1) in the remaining buffer. At EOF
 /// any final unterminated line is parsed too (NDJSON responses are not
-/// guaranteed a trailing newline).
+/// guaranteed a trailing newline). The first error is the last item.
 pub(crate) fn line_stream_to_events<F>(
-    byte_stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    byte_stream: impl Stream<Item = Result<Bytes, KovaError>> + Send + 'static,
     parse_line: F,
 ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, KovaError>> + Send>>
 where
     F: FnMut(&str) -> LineOutcome + Send + 'static,
 {
-    let mapped = byte_stream
-        .map(|chunk| chunk.map_err(|e| KovaError::Stream(format!("Connection error: {e}"))));
-
     let state = State {
-        stream: Box::pin(mapped),
+        stream: Box::pin(byte_stream),
         buffer: BytesMut::new(),
         pending: VecDeque::new(),
         parse_line,
@@ -80,7 +77,11 @@ where
                         continue;
                     }
                     LineOutcome::Done => return None,
-                    LineOutcome::Fail(e) => return Some((Err(e), st)),
+                    LineOutcome::Fail(e) => {
+                        st.finished = true;
+                        st.buffer.clear();
+                        return Some((Err(e), st));
+                    }
                 }
             }
 
@@ -97,13 +98,20 @@ where
                         continue;
                     }
                     LineOutcome::Done => return None,
-                    LineOutcome::Fail(e) => return Some((Err(e), st)),
+                    LineOutcome::Fail(e) => {
+                        st.finished = true;
+                        st.buffer.clear();
+                        return Some((Err(e), st));
+                    }
                 }
             }
 
             match st.stream.next().await {
                 Some(Ok(bytes)) => st.buffer.extend_from_slice(&bytes),
-                Some(Err(e)) => return Some((Err(e), st)),
+                Some(Err(e)) => {
+                    st.finished = true;
+                    return Some((Err(e), st));
+                }
                 None => st.eof = true,
             }
         }
@@ -137,7 +145,7 @@ pub(crate) mod tests {
 
     fn byte_chunks(
         chunks: Vec<Vec<u8>>,
-    ) -> impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static {
+    ) -> impl Stream<Item = Result<Bytes, KovaError>> + Send + 'static {
         futures::stream::iter(chunks.into_iter().map(|c| Ok(Bytes::from(c))))
     }
 
@@ -286,7 +294,7 @@ pub(crate) mod tests {
     /// Run `body` through a provider adapter and return the first error.
     pub(crate) async fn first_stream_error(
         adapter: impl FnOnce(
-            futures::stream::Iter<std::vec::IntoIter<Result<Bytes, reqwest::Error>>>,
+            futures::stream::Iter<std::vec::IntoIter<Result<Bytes, KovaError>>>,
         )
             -> Pin<Box<dyn Stream<Item = Result<StreamEvent, KovaError>> + Send>>,
         body: &'static str,

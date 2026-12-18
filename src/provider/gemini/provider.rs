@@ -13,7 +13,7 @@ use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{error_from_response, map_request_error};
+use crate::provider::http::{body_stream, client, error_from_response, map_request_error};
 
 pub struct GeminiProvider {
     client: Client,
@@ -22,10 +22,7 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(config: GeminiProviderConfig) -> Result<Self, KovaError> {
-        let client = Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|e| KovaError::Connection(e.to_string()))?;
+        let client = client(config.timeout)?;
         Ok(Self { client, config })
     }
 
@@ -157,7 +154,10 @@ impl LlmProvider for GeminiProvider {
                 return Err(err);
             }
 
-            Ok(sse_byte_stream_to_events(response.bytes_stream()))
+            Ok(sse_byte_stream_to_events(body_stream(
+                response,
+                self.config.timeout,
+            )))
         }
         .instrument(span)
         .await

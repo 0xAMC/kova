@@ -29,7 +29,7 @@ use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::map_request_error;
+use crate::provider::http::{body_stream, client, map_request_error};
 
 pub struct BedrockProvider {
     client: reqwest::Client,
@@ -69,12 +69,7 @@ impl BedrockProvider {
             Arc::from(provider)
         };
 
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|e| {
-                KovaError::provider_invalid(format!("Failed to build HTTP client: {e}"))
-            })?;
+        let client = client(config.timeout)?;
 
         Ok(Self {
             client,
@@ -297,7 +292,7 @@ impl LlmProvider for BedrockProvider {
                 return Err(err);
             }
 
-            let byte_stream = response.bytes_stream();
+            let byte_stream = Box::pin(body_stream(response, self.config.timeout));
 
             let stream = futures::stream::try_unfold(
                 (
@@ -335,11 +330,7 @@ impl LlmProvider for BedrockProvider {
 
                         match byte_stream.next().await {
                             Some(Ok(chunk)) => buffer.extend_from_slice(&chunk),
-                            Some(Err(e)) => {
-                                return Err(KovaError::Stream(format!(
-                                    "Stream connection error: {e}"
-                                )));
-                            }
+                            Some(Err(e)) => return Err(e),
                             None => return Ok(None),
                         }
                     }
