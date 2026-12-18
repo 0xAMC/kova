@@ -14,6 +14,9 @@ All notable changes to the `kova-sdk` library are documented here.
 - `max_iterations` now means the same on both loops: that many tool rounds may run, and the call after the last one may still answer. The blocking loop used to fail with `MaxIterations` even when that call had produced a final answer. A round over the limit is refused before its tools run; it used to be executed and then discarded.
 - Bedrock requests merge consecutive messages of the same role, so parallel tool results share one user message.
 
+### Fixed
+- Tool call ids made up for Gemini and Ollama stay unique when a stored conversation is resumed by another process. They restarted at zero, so a resumed history could hold two calls with one id.
+
 ### Removed
 - `Agent::last_turn_input_tokens()` — it left out cached tokens, so it read near zero with prompt caching on. Use `AgentResponse::context_tokens`.
 

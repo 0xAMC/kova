@@ -17,6 +17,8 @@ pub(crate) mod http;
 pub mod ollama;
 #[cfg(feature = "openai")]
 pub mod openai;
+#[cfg(any(feature = "gemini", feature = "ollama"))]
+mod tool_id;
 
 use std::pin::Pin;
 use std::time::Duration;
