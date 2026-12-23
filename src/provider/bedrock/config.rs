@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::http_client::endpoint_of;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 /// Percent-encode a string for use in a URL path segment.
@@ -42,6 +43,43 @@ pub struct BedrockProviderConfig {
     /// Bedrock prompt caching (cachePoint placement). Opt-in; see [`Self::with_cache`].
     pub cache: bool,
     base_url: String,
+}
+
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for BedrockProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            region,
+            model_id,
+            profile,
+            access_key_id,
+            secret_access_key,
+            session_token,
+            timeout,
+            endpoint_url,
+            additional_model_request_fields,
+            cache,
+            base_url,
+        } = self;
+        // The `Debug` of the map's own key iterator prints the values too.
+        let field_names = additional_model_request_fields.as_ref().map(|fields| {
+            let map = fields.as_object().into_iter();
+            map.flat_map(|map| map.keys()).collect::<Vec<_>>()
+        });
+        f.debug_struct("BedrockProviderConfig")
+            .field("region", region)
+            .field("model_id", model_id)
+            .field("profile", profile)
+            .field("access_key_id", &access_key_id.is_some())
+            .field("secret_access_key", &secret_access_key.is_some())
+            .field("session_token", &session_token.is_some())
+            .field("timeout", timeout)
+            .field("endpoint_url", &endpoint_url.as_deref().map(endpoint_of))
+            .field("additional_model_request_fields", &field_names)
+            .field("cache", cache)
+            .field("base_url", &endpoint_of(base_url))
+            .finish()
+    }
 }
 
 impl BedrockProviderConfig {
@@ -127,5 +165,25 @@ impl ProviderConfig for BedrockProviderConfig {
 
     fn timeout(&self) -> Duration {
         self.timeout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let config = BedrockProviderConfig::new("us-east-1", "m")
+            .with_profile("dev")
+            .with_credentials("MARK", "MARK", Some("MARK".into()))
+            .with_endpoint_url("http://MARK:MARK@host.example:8080/MARK?sig=MARK")
+            .with_additional_model_request_fields(serde_json::json!({ "x": { "y": "MARK" } }));
+        assert_eq!(
+            format!("{config:?}"),
+            r#"BedrockProviderConfig { region: "us-east-1", model_id: "m", profile: Some("dev"), access_key_id: true, secret_access_key: true, session_token: true, timeout: 300s, endpoint_url: Some("http://host.example:8080"), additional_model_request_fields: Some(["x"]), cache: false, base_url: "https://bedrock-runtime.us-east-1.amazonaws.com:443" }"#
+        );
+        let config = config.with_additional_model_request_fields("MARK".into());
+        assert!(!format!("{config:?}").contains("MARK"), "{config:?}");
     }
 }

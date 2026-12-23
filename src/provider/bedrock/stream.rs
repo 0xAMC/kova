@@ -64,7 +64,7 @@ pub(super) fn parse_event_stream_frame(
     let payload = message.payload();
     tracing::debug!(
         event_type = ?event_type_str,
-        payload = %String::from_utf8_lossy(payload),
+        payload_bytes = payload.len(),
         "Bedrock stream frame"
     );
 

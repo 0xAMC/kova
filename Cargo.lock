@@ -1074,15 +1074,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "getopts"
-version = "0.2.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
-dependencies = [
- "unicode-width",
-]
-
-[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1558,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "kova-sdk"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1570,14 +1561,18 @@ dependencies = [
  "bytes",
  "diffy",
  "dom_smoothie",
+ "encoding_rs",
  "futures",
  "glob",
  "htmd",
+ "html5ever 0.40.1",
+ "icu_normalizer",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-stdout",
  "opentelemetry_sdk",
+ "percent-encoding",
  "proptest",
  "regex",
  "reqwest",
@@ -2537,7 +2532,6 @@ checksum = "6844b5f49a5579f12ba4f89d9f7eec6d71889e4aa0bc7181821040ce66f08fff"
 dependencies = [
  "cssparser",
  "ego-tree",
- "getopts",
  "html5ever 0.40.1",
  "precomputed-hash",
  "selectors",
@@ -3269,12 +3263,6 @@ name = "unicode-segmentation"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
-
-[[package]]
-name = "unicode-width"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "untrusted"

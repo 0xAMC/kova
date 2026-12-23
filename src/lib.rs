@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod embedding;
 pub mod error;
+mod http_client;
 pub mod mcp;
 pub mod models;
 pub mod provider;

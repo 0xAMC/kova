@@ -62,6 +62,15 @@ pub enum KovaError {
     #[error("Connection error: {0}")]
     Connection(String),
 
+    /// The endpoint answered with a redirect. Redirects are never followed,
+    /// because that would send credentials and content to another host. The
+    /// target is left out, since it can contain secrets.
+    #[error(
+        "Endpoint redirected the request (status: {status}); redirects are not followed, \
+         so configure the final URL instead"
+    )]
+    Redirected { status: u16 },
+
     #[error("Tool execution error: {tool_name}: {message}")]
     ToolExecution { tool_name: String, message: String },
 
@@ -136,10 +145,11 @@ impl KovaError {
         }
     }
 
-    /// HTTP status code reported by the provider, when available.
+    /// HTTP status code reported by the endpoint, when available.
     pub fn status_code(&self) -> Option<u16> {
         match self {
             KovaError::Provider { status_code, .. } => *status_code,
+            KovaError::Redirected { status } => Some(*status),
             _ => None,
         }
     }
@@ -227,6 +237,14 @@ mod tests {
         assert!(!KovaError::provider_http(401, None, "bad key").is_retryable());
         assert!(!KovaError::provider_http(400, None, "too long").is_retryable());
         assert!(!KovaError::provider_invalid("garbled").is_retryable());
+    }
+
+    #[test]
+    fn redirect_keeps_its_status_and_is_not_retryable() {
+        let err = KovaError::Redirected { status: 307 };
+        assert_eq!(err.status_code(), Some(307));
+        assert_eq!(err.provider_class(), None);
+        assert!(!err.is_retryable());
     }
 
     #[test]

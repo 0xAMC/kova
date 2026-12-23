@@ -24,6 +24,9 @@ pub enum ApprovalDecision {
 
 /// Gate that is consulted before every tool execution.
 ///
+/// Without a handler every tool runs. `ApprovedForSession` is remembered by tool
+/// name, so for a tool such as `shell` it covers any later arguments.
+///
 /// Implement this trait to add interactive prompts, pattern-based allow/deny
 /// rules, or any other approval policy. The agent calls
 /// [`approve`](Self::approve) with the tool name and its JSON arguments;

@@ -33,7 +33,7 @@ AgentBuilder::new()
 | `max_concurrent_tools` | no | `10` | Semaphore cap for parallel tool calls |
 | `retry_config` | no | 2 retries | Exponential backoff on transient errors; `RetryConfig::disabled()` to turn off |
 | `metrics` | no | `None` | Agent records LLM latency/tokens/errors + tool durations |
-| `with_approval_handler` | no | `None` | Gates every tool execution; called before `execute` |
+| `with_approval_handler` | no | `None` | Gates every tool execution; called before `execute`. Without one, every tool runs |
 | `with_lifecycle_hook` | no | `None` | Observes tool start/end; skipped for denied calls |
 | `build()` | — | — | Returns `Result<Agent, KovaError>` |
 
@@ -102,6 +102,12 @@ let response = agent.run_with(&history, options).await?;
 ```
 
 ## Providers
+
+No provider, embedding or MCP client follows a redirect. A 3xx answer is
+`KovaError::Redirected { status }`, which is not retried, so configure the final
+URL. Errors name only the scheme, host and port of an endpoint, and `Debug` of
+the configs shows no secrets. Text a server puts in its own error body is passed
+on and logged as it is.
 
 ### OpenAI-Compatible
 
@@ -210,6 +216,9 @@ let config = BedrockProviderConfig::new("us-east-1", "anthropic.claude-sonnet-4-
 | `timeout` | 300s | Longest silence to accept; an answer that keeps arriving may take longer |
 | `endpoint_url` | `None` | Override endpoint |
 | `additional_model_request_fields` | `None` | Arbitrary JSON passed as `additionalModelRequestFields` |
+
+Bedrock logs the size of requests, responses and stream frames, never their
+content. The agent's retry warnings log the provider's error text.
 
 ### Google Gemini
 
@@ -394,13 +403,22 @@ let names = registry.list().await;                        // Vec<String>
 let defs  = registry.tool_definitions().await;           // Vec<ToolDefinition> for the LLM
 ```
 
+`register` replaces a tool of the same name and logs a warning.
+
+### Approval
+
+`ToolApprovalHandler::approve(tool_name, args)` is asked before each call. **Without
+a handler every tool runs.** `ApprovedForSession` is remembered by tool name for the
+life of the agent: given for `shell`, it approves every later command, whatever its
+arguments.
+
 ### Built-in Tools (`tools` / `web-tools` features)
 
 `kova_sdk::tools` ships ready-made tools. Enable the feature and register them
 against an injected `ToolPolicy`:
 
 ```toml
-kova-sdk = { version = "0.9", features = ["web-tools"] }
+kova-sdk = { version = "0.12", features = ["web-tools"] }
 ```
 
 | Feature | Tools |
@@ -435,15 +453,98 @@ let agent = builder.build()?;
 | Field | Effect |
 |-------|--------|
 | `workspace_root: Option<PathBuf>` | Confines file reads/writes; relative paths resolve here; `shell` cwd. `None` = unconfined |
-| `protected_paths: Vec<PathBuf>` | Directories the file tools may never touch (host config, secrets) |
+| `protected_paths: Vec<PathBuf>` | Paths, with everything below them, that the file tools may never touch (host config, secrets). They need not exist yet. A relative one is protected under `workspace_root` and under the working directory |
 | `shell_timeout: Duration` | Wall-clock cap per `shell` call; on expiry the command is killed along with everything it started |
-| `web: WebPolicy` | `allow_private_hosts`, `https_only`, `allowed_urls`/`denied_urls` globs, byte/char caps, `default_format`, `user_agent` |
+| `web: WebPolicy` | `allow_private_hosts`, `https_only`, `allowed_urls`/`denied_urls` ([`WebRule`](#web-rules)), `allowlist_only`, byte/char caps, `default_format`, `user_agent` |
 
 The tools are **config-agnostic**: all constraints come from `ToolPolicy`, so a
 host maps its own configuration onto these structs rather than the tools reaching
-into host state. The web tools guard against SSRF (private-address rejection +
-DNS-pinned client) and confine output size; the file tools reject paths that
-escape `workspace_root` via `..` or symlinks.
+into host state.
+
+#### File tools
+
+A path is resolved once, the way the operating system would, links and `..`
+included, and the resolved path is both checked and opened. Links that stay inside
+the workspace work. If `workspace_root` or a protected path cannot be resolved,
+every file tool call is refused. Only regular files are read or written;
+`read_file`, `edit_file` and `patch_file` take files up to 10 MiB, and `search`
+skips files over 1 MiB and stops after 200,000 directory entries.
+
+`resolve_for_containment(path) -> Result<PathBuf, KovaError>` gives your own tools
+the same resolution: check the result, open the result, and treat an error as a
+refusal. `normalize_path` is textual only; do not guard a boundary with it.
+
+#### Web rules
+
+```rust
+use kova_sdk::tools::{WebPolicy, WebRule};
+
+let web = WebPolicy {
+    allowed_urls: vec!["example.com".parse()?, "*.example.com".parse()?],
+    denied_urls: vec!["example.com/private".parse()?],
+    ..WebPolicy::default()
+};
+```
+
+A `WebRule` is `[scheme://]host[:port][/path]`. Invalid text is a `KovaError::Build`.
+
+| Part | Meaning | If omitted |
+|---|---|---|
+| scheme | `http`, `https`, `*` | any (`https_only` still applies) |
+| host | exact, `*.example.com` (subdomains, not `example.com` itself), or `*` | not allowed |
+| port | a number or `*` | allow: the URL scheme's default port; deny: every port |
+| path | prefix of whole segments from the root | any path |
+
+- `/docs` covers `/docs` and below, not `/docsx`. `/docs/*` and `/docs/` cover only what is below `/docs/`. `/` and `/*` mean any path. No other wildcards. Paths are case-sensitive.
+- Letter case, international names, spellings of an IP address and trailing dots make no difference to a host.
+- Userinfo and the query of a URL are ignored; a rule cannot contain them.
+- Paths are compared percent-decoded, with repeated slashes as one. Servers disagree on what a URL path names if it has an encoded slash or backslash, a semicolon (path parameters), or percent-encoding below percent-encoding (`%252e`). Such a path is not matched by an allow rule that has a path, and is matched by a deny rule that has one.
+- A rule path with any of these, or with square brackets, is an error. Write a literal bracket as `%5B` or `%5D`.
+- A deny match wins. With `allowlist_only` and no allow rules, everything is refused.
+
+#### Web requests
+
+The web tools ignore proxy settings, refuse hosts that resolve to non-public
+addresses (unless `allow_private_hosts`) and connect only to the address they
+checked. `fetch_webpage` checks every redirect hop again. Refusals and errors show
+only scheme, host and port; the `Source:` line of a successful result shows the
+whole final URL, userinfo and query included.
+
+`fetch_webpage` checks an HTML page before it extracts and converts it. A page that
+is nested more than about 200 levels deep, or would take too much work or memory, is
+returned as plain text with a note at the start. If even that takes too long, the
+result is an error. JSON-LD blocks are never read, so a title given only there is not used. The `By`
+line appears only if a `<meta>` tag names the author. An author line in the text of
+the page is treated like any other text: it stays if it is in the part that the
+extraction picks as the article. Often it is not; `raw` keeps it.
+
+Pages are converted on tokio's blocking threads, at most one per CPU at a time. If a
+page is not done after 20 seconds, including the wait for its turn, the result is an
+error. A conversion that has begun cannot be stopped: after this error, or if you cancel
+the call, it goes on and counts towards the limit until it is done. JSON bodies up to
+256 KiB are indented, longer ones are returned as they are.
+
+`fetch_text(url, &web)` and `fetch_text_with_headers` enforce `https_only`,
+`allow_private_hosts` and `max_response_bytes` (a longer body is cut, without a
+marker). They do **not** apply `allowed_urls`, `denied_urls`, `allowlist_only` or
+`max_content_chars`, or check the HTTP status. They do not follow redirects.
+
+#### Limits
+
+- `shell` is not confined: it ignores `workspace_root` and `protected_paths` and inherits the environment. File containment only matters where `shell` needs approval or is not registered.
+- Protect files that run later, such as `.git/hooks`, build scripts, CI configuration and shell startup files. Writing one inside the workspace is otherwise allowed.
+- Another process can swap a directory in a path between the check and the open. (On Unix, a swapped last component is not followed.)
+- A hard link to a file outside the root looks like an ordinary file. So does a hard link to a file inside a protected directory, although one to a protected file itself is refused on Unix.
+- An alias that starts below a protected path is not recognised, such as a bind mount of one of its subdirectories.
+- On Windows protected paths are compared by name only, and short names of paths that do not exist yet are not covered. The Windows behaviour is untested.
+- On Windows, a network path (`\\host\share`) given to a file tool makes the system contact that host while the path is checked, before the call is refused.
+- Deny rules name hosts: the same server under another name or address is not covered. Path rules depend on how the server reads paths: one that ignores letter case, for example, serves a denied path under another spelling.
+- A path that leaves the root and comes back (`../x/y/../../root/file`) is refused if `x` is a file or may not be searched, and accepted if it is a directory or missing. So a model can find out whether a path outside the root is a file, but not read or list anything there.
+- The work of converting an HTML page is estimated, not measured. An unusual page can still keep one CPU busy for a few seconds or longer, even after its call has failed. While several such pages are converted, other `fetch_webpage` calls can fail because they waited too long. Dropping the tokio runtime also waits for a conversion that is still running; `Runtime::shutdown_timeout` limits that wait.
+- The limits on the work and memory of converting a page are fixed. A higher `max_response_bytes` does not raise them, so with one well above the default of 2 MiB even ordinary large pages can be returned as plain text.
+- Unoptimised builds convert more slowly and need a thread stack of at least 1 MiB; tokio's default is 2 MiB.
+- Text a remote server writes, such as an error that repeats a URL, is passed on.
+- Networks that need a proxy cannot use the web tools.
 
 
 ## MCP
@@ -481,6 +582,14 @@ let agent = AgentBuilder::new()
     .mcp_client(client, "my_server").await?
     .build()?;
 ```
+
+Each tool is registered as `<server_name>__<tool_name>`. `build()` fails with
+`KovaError::Build` if that name belongs to a different tool, and leaves the
+registry unchanged. The same `McpClient` can be registered again on a shared
+registry; a new client needs a fresh one.
+
+Neither HTTP transport follows redirects, and URLs are sent as configured,
+trailing slash included.
 
 ### Authenticated transports (`TokenProvider`)
 
@@ -597,6 +706,7 @@ use kova_sdk::error::{KovaError, ProviderErrorClass};
 match result {
     Err(KovaError::Provider { message, status_code, class }) => { /* LLM API error */ }
     Err(KovaError::Connection(msg))                  => { /* Network unreachable */ }
+    Err(KovaError::Redirected { status })            => { /* Configure the final URL */ }
     Err(KovaError::ToolExecution { tool_name, .. })  => { /* Tool panicked/failed */ }
     Err(KovaError::ToolNotFound(name))               => { /* LLM called unknown tool */ }
     Err(KovaError::Timeout(duration))                => { /* The provider went silent */ }

@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use crate::http_client::endpoint_of;
 use crate::provider::config::DEFAULT_TIMEOUT;
 
 /// Configuration for the native Anthropic (Messages API) provider.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnthropicProviderConfig {
     /// Base URL of the API (default `https://api.anthropic.com`).
     pub base_url: String,
@@ -31,6 +32,34 @@ pub struct AnthropicProviderConfig {
     pub cache: bool,
     /// `anthropic-version` header (default `2023-06-01`).
     pub api_version: String,
+}
+
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for AnthropicProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            base_url,
+            model,
+            api_key,
+            timeout,
+            default_max_tokens,
+            adaptive_thinking,
+            effort,
+            cache,
+            api_version,
+        } = self;
+        f.debug_struct("AnthropicProviderConfig")
+            .field("base_url", &endpoint_of(base_url))
+            .field("model", model)
+            .field("api_key", &api_key.is_some())
+            .field("timeout", timeout)
+            .field("default_max_tokens", default_max_tokens)
+            .field("adaptive_thinking", adaptive_thinking)
+            .field("effort", effort)
+            .field("cache", cache)
+            .field("api_version", api_version)
+            .finish()
+    }
 }
 
 impl AnthropicProviderConfig {
@@ -99,5 +128,21 @@ impl AnthropicProviderConfig {
     /// URL of the model-listing endpoint.
     pub(crate) fn models_url(&self) -> String {
         format!("{}/v1/models", self.base_url.trim_end_matches('/'))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let config = AnthropicProviderConfig::new("m")
+            .with_base_url("http://MARK:MARK@host.example:8080/MARK?sig=MARK")
+            .with_api_key("MARK");
+        assert_eq!(
+            format!("{config:?}"),
+            r#"AnthropicProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, default_max_tokens: 32000, adaptive_thinking: true, effort: None, cache: true, api_version: "2023-06-01" }"#
+        );
     }
 }

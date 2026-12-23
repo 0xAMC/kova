@@ -10,6 +10,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 use crate::error::KovaError;
+use crate::http_client::{builder, describe, endpoint_of, reject_redirect};
 
 /// Default per-request timeout for MCP calls (handshake, tools/list, tools/call).
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,7 +36,11 @@ pub trait TokenProvider: Send + Sync + std::fmt::Debug {
 }
 
 /// MCP transport configuration.
-#[derive(Debug, Clone)]
+///
+/// The `Debug` output leaves out everything that can carry a secret: argument,
+/// header and environment values, tokens, and URL parts other than scheme, host
+/// and port.
+#[derive(Clone)]
 pub enum McpTransport {
     /// Spawn a child process and communicate via stdin/stdout.
     Stdio {
@@ -67,6 +72,31 @@ pub enum McpTransport {
         /// Optional bearer-token provider for OAuth-authenticated servers.
         auth: Option<Arc<dyn TokenProvider>>,
     },
+}
+
+// The patterns name every field, so that adding one forces a decision here.
+impl std::fmt::Debug for McpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio { command, args, env } => f
+                .debug_struct("Stdio")
+                .field("command", command)
+                .field("args", &args.len())
+                .field("env", &env.keys())
+                .finish(),
+            Self::HttpSse { url, headers } => f
+                .debug_struct("HttpSse")
+                .field("url", &endpoint_of(url))
+                .field("headers", &headers.keys())
+                .finish(),
+            Self::StreamableHttp { url, headers, auth } => f
+                .debug_struct("StreamableHttp")
+                .field("url", &endpoint_of(url))
+                .field("headers", &headers.keys())
+                .field("auth", &auth.is_some())
+                .finish(),
+        }
+    }
 }
 
 /// A tool definition as returned by the MCP `tools/list` method.
@@ -229,7 +259,8 @@ impl McpClient {
         Ok(())
     }
 
-    /// Establish a connection, retrying transient failures once.
+    /// Establish a connection, retrying once after any failure but a redirect,
+    /// which a second attempt would only meet again.
     async fn establish_with_retry(
         transport: &McpTransport,
         request_timeout: Duration,
@@ -238,6 +269,7 @@ impl McpClient {
         for attempt in 1..=CONNECT_ATTEMPTS {
             match Self::establish(transport, request_timeout).await {
                 Ok(conn) => return Ok(conn),
+                Err(e @ KovaError::Redirected { .. }) => return Err(e),
                 Err(e) => {
                     if attempt < CONNECT_ATTEMPTS {
                         tracing::warn!(error = %e, attempt, "MCP connect failed; retrying");
@@ -248,6 +280,12 @@ impl McpClient {
             }
         }
         Err(last_err.expect("at least one connect attempt"))
+    }
+
+    fn http_client(request_timeout: Duration) -> Result<reqwest::Client, KovaError> {
+        builder().timeout(request_timeout).build().map_err(|e| {
+            KovaError::Mcp(format!("Failed to build MCP HTTP client: {}", describe(e)))
+        })
     }
 
     /// Open the transport and run the protocol handshake.
@@ -302,26 +340,18 @@ impl McpClient {
                 McpConnection::Stdio(Box::new(locked))
             }
             McpTransport::HttpSse { url, headers } => {
-                let client = reqwest::Client::builder()
-                    .timeout(request_timeout)
-                    .build()
-                    .map_err(|e| KovaError::Mcp(format!("Failed to build MCP HTTP client: {e}")))?;
                 let conn = HttpConnection {
-                    base_url: url.trim_end_matches('/').to_string(),
-                    client,
+                    base_url: url,
+                    client: Self::http_client(request_timeout)?,
                     headers,
                     next_id: 1,
                 };
                 McpConnection::Http(conn)
             }
             McpTransport::StreamableHttp { url, headers, auth } => {
-                let client = reqwest::Client::builder()
-                    .timeout(request_timeout)
-                    .build()
-                    .map_err(|e| KovaError::Mcp(format!("Failed to build MCP HTTP client: {e}")))?;
                 let mut conn = StreamableHttpConnection {
-                    url: url.trim_end_matches('/').to_string(),
-                    client,
+                    url,
+                    client: Self::http_client(request_timeout)?,
                     headers,
                     auth,
                     session_id: None,
@@ -567,8 +597,12 @@ impl McpClient {
             builder = builder.header(key, value);
         }
         let resp = builder.json(&request).send().await.map_err(|e| {
-            KovaError::Connection(format!("HTTP request to MCP server failed: {}", e))
+            KovaError::Connection(format!(
+                "HTTP request to MCP server failed: {}",
+                describe(e)
+            ))
         })?;
+        let resp = reject_redirect(resp)?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -579,10 +613,12 @@ impl McpClient {
             )));
         }
 
-        let rpc_resp: JsonRpcResponse = resp
-            .json()
-            .await
-            .map_err(|e| KovaError::Mcp(format!("Failed to parse MCP HTTP response: {}", e)))?;
+        let rpc_resp: JsonRpcResponse = resp.json().await.map_err(|e| {
+            KovaError::Mcp(format!(
+                "Failed to parse MCP HTTP response: {}",
+                describe(e)
+            ))
+        })?;
 
         if let Some(err) = rpc_resp.error {
             return Err(KovaError::Mcp(format!("MCP error: {}", err.message)));
@@ -658,10 +694,9 @@ impl McpClient {
             .map(|ct| ct.contains("text/event-stream"))
             .unwrap_or(false);
 
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| KovaError::Mcp(format!("Failed to read MCP HTTP response: {e}")))?;
+        let body = resp.text().await.map_err(|e| {
+            KovaError::Mcp(format!("Failed to read MCP HTTP response: {}", describe(e)))
+        })?;
 
         let value = if is_sse {
             Self::parse_sse_result(&body, id)?
@@ -701,15 +736,14 @@ impl McpClient {
         if let Some(t) = &token {
             builder = builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {t}"));
         }
-        builder
-            .json(&notification)
-            .send()
-            .await
-            .map_err(|e| KovaError::Mcp(format!("HTTP notify to MCP server failed: {e}")))?;
-        Ok(())
+        let resp = builder.json(&notification).send().await.map_err(|e| {
+            KovaError::Mcp(format!("HTTP notify to MCP server failed: {}", describe(e)))
+        })?;
+        reject_redirect(resp).map(drop)
     }
 
     /// Build and send one Streamable-HTTP POST with the given bearer token.
+    /// An answer that redirects is an error.
     async fn streamable_post(
         conn: &StreamableHttpConnection,
         request: &JsonRpcRequest,
@@ -728,11 +762,13 @@ impl McpClient {
         if let Some(t) = token {
             builder = builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {t}"));
         }
-        builder
-            .json(request)
-            .send()
-            .await
-            .map_err(|e| KovaError::Connection(format!("HTTP request to MCP server failed: {e}")))
+        let resp = builder.json(request).send().await.map_err(|e| {
+            KovaError::Connection(format!(
+                "HTTP request to MCP server failed: {}",
+                describe(e)
+            ))
+        })?;
+        reject_redirect(resp)
     }
 
     /// Extract the JSON-RPC result matching `id` from an SSE response body.
@@ -1252,5 +1288,146 @@ for line in sys.stdin:
         assert_eq!(tools[0].name, "ok");
         // Exactly one refresh during the initialize 401; later calls use fresh token.
         assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    // ── Connect retries, errors and Debug output ───────────────────────────────
+
+    /// Only a redirect ends the connect attempts early.
+    #[tokio::test]
+    async fn connect_still_retries_other_failures() {
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "result": {}
+            })))
+            .mount(&server)
+            .await;
+
+        McpClient::connect(McpTransport::StreamableHttp {
+            url: server.uri(),
+            headers: HashMap::new(),
+            auth: None,
+        })
+        .await
+        .expect("second attempt succeeds");
+        // The failed attempt, then initialize and the notification.
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    /// A lost connection leads to a reconnect, but a redirect met there ends
+    /// the call: no second attempt, and the call is not resent.
+    #[tokio::test]
+    async fn redirect_during_reconnect_is_not_retried() {
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(307).insert_header("location", "/elsewhere"))
+            .mount(&server)
+            .await;
+        // The open connection of the test client is dead.
+        let client = McpClient {
+            transport: McpTransport::StreamableHttp {
+                url: server.uri(),
+                headers: HashMap::new(),
+                auth: None,
+            },
+            ..McpClient::new_for_test()
+        };
+
+        let err = client
+            .tools_call("t", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, KovaError::Redirected { status: 307 }),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// The notification has its own send path, with its own error text.
+    #[tokio::test]
+    async fn failed_notification_hides_the_url() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let conn = StreamableHttpConnection {
+            url: format!("http://MARK:MARK@127.0.0.1:{port}/MARK?key=MARK"),
+            client: reqwest::Client::new(),
+            headers: HashMap::new(),
+            auth: None,
+            session_id: None,
+            protocol_version: String::new(),
+            next_id: 1,
+        };
+        let err = McpClient::streamable_notify(&conn, "notifications/initialized")
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("MARK"), "{err}");
+    }
+
+    #[test]
+    fn transport_debug_shows_names_but_no_values() {
+        #[derive(Debug)]
+        struct Tokens;
+        #[async_trait::async_trait]
+        impl TokenProvider for Tokens {
+            async fn token(&self) -> Result<String, KovaError> {
+                Ok(String::new())
+            }
+            async fn refresh(&self) -> Result<String, KovaError> {
+                Ok(String::new())
+            }
+        }
+
+        let map = |key: &str| HashMap::from([(key.to_string(), "MARK".to_string())]);
+        let http = |url: &str| McpTransport::HttpSse {
+            url: url.into(),
+            headers: map("x-key"),
+        };
+        for (transport, expected) in [
+            (
+                McpTransport::Stdio {
+                    command: "server".into(),
+                    args: vec!["MARK".into(), "--key=MARK".into()],
+                    env: map("TOKEN"),
+                },
+                r#"Stdio { command: "server", args: 2, env: ["TOKEN"] }"#,
+            ),
+            (
+                http("https://MARK:MARK@host.example/MARK?key=MARK"),
+                r#"HttpSse { url: "https://host.example:443", headers: ["x-key"] }"#,
+            ),
+            (
+                http("MARK:MARK@host.example"),
+                r#"HttpSse { url: "URL without a host", headers: ["x-key"] }"#,
+            ),
+            (
+                http("/MARK"),
+                r#"HttpSse { url: "invalid URL", headers: ["x-key"] }"#,
+            ),
+            (
+                McpTransport::StreamableHttp {
+                    url: "http://host.example:8080/MARK".into(),
+                    headers: map("x-key"),
+                    auth: Some(Arc::new(Tokens)),
+                },
+                r#"StreamableHttp { url: "http://host.example:8080", headers: ["x-key"], auth: true }"#,
+            ),
+        ] {
+            assert_eq!(format!("{transport:?}"), expected);
+        }
     }
 }

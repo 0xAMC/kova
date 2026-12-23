@@ -1,16 +1,47 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::error::KovaError;
+use crate::mcp::tool::McpTool;
 use crate::models::ToolDefinition;
 
 use super::Tool;
 
+/// A registered tool. MCP tools keep their type, so that a name conflict can
+/// be told apart from the same tool being registered again.
+enum Entry {
+    Mcp(Arc<McpTool>),
+    Other(Arc<dyn Tool>),
+}
+
+impl Entry {
+    fn tool(&self) -> Arc<dyn Tool> {
+        match self {
+            Self::Mcp(tool) => Arc::clone(tool) as Arc<dyn Tool>,
+            Self::Other(tool) => Arc::clone(tool),
+        }
+    }
+}
+
 struct RegistryInner {
-    tools: HashMap<String, Arc<dyn Tool>>,
+    tools: HashMap<String, Entry>,
     /// Lazily-built definitions for all registered tools. Building one
     /// requires cloning every tool's JSON schema, and the agent needs the
     /// list on every LLM call, so it is cached until the next `register`.
     cached_definitions: Option<Arc<Vec<ToolDefinition>>>,
+}
+
+impl RegistryInner {
+    fn insert(&mut self, tool: Arc<dyn Tool>) {
+        let name = tool.name().to_string();
+        if let Some(old) = self.tools.get(&name)
+            && !Arc::ptr_eq(&old.tool(), &tool)
+        {
+            tracing::warn!(tool = %name, "a registered tool was replaced by another with the same name");
+        }
+        self.tools.insert(name, Entry::Other(tool));
+        self.cached_definitions = None;
+    }
 }
 
 /// Thread-safe registry for storing and resolving tools by name.
@@ -27,17 +58,18 @@ impl ToolRegistry {
         Self::from_tools(Vec::new())
     }
 
-    /// Create a `ToolRegistry` pre-populated with the given tools.
+    /// Create a `ToolRegistry` pre-populated with the given tools. As with
+    /// [`register`](Self::register), the last tool of a name wins.
     pub fn from_tools(tools: Vec<Arc<dyn Tool>>) -> Self {
-        let mut map = HashMap::new();
+        let mut inner = RegistryInner {
+            tools: HashMap::new(),
+            cached_definitions: None,
+        };
         for tool in tools {
-            map.insert(tool.name().to_string(), tool);
+            inner.insert(tool);
         }
         Self {
-            inner: Arc::new(RwLock::new(RegistryInner {
-                tools: map,
-                cached_definitions: None,
-            })),
+            inner: Arc::new(RwLock::new(inner)),
         }
     }
 
@@ -49,17 +81,43 @@ impl ToolRegistry {
         self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Register a tool. Overwrites any existing tool with the same name.
+    /// Register a tool. Overwrites any existing tool with the same name and
+    /// logs a warning when it does.
     pub fn register(&self, tool: Arc<dyn Tool>) {
-        let name = tool.name().to_string();
+        self.write().insert(tool);
+    }
+
+    /// Register MCP tools without ever replacing a different tool. Either all
+    /// of them are registered or, on a name conflict, none.
+    ///
+    /// The same tool of the same client may be registered again, so an agent
+    /// can be rebuilt on a shared registry.
+    pub(crate) fn register_mcp(&self, tools: Vec<Arc<McpTool>>) -> Result<(), KovaError> {
         let mut inner = self.write();
-        inner.tools.insert(name, tool);
+        let mut accepted: HashMap<String, Entry> = HashMap::with_capacity(tools.len());
+        for tool in tools {
+            let name = tool.name();
+            match accepted.get(name).or_else(|| inner.tools.get(name)) {
+                Some(Entry::Mcp(holder)) if !tool.is_same_tool(holder) => {
+                    return Err(tool.name_conflict(&format!(
+                        "tool {:?} of MCP server {:?}",
+                        holder.bare_name(),
+                        holder.server_name()
+                    )));
+                }
+                Some(Entry::Other(_)) => return Err(tool.name_conflict("another registered tool")),
+                _ => {}
+            }
+            accepted.insert(name.to_string(), Entry::Mcp(tool));
+        }
+        inner.tools.extend(accepted);
         inner.cached_definitions = None;
+        Ok(())
     }
 
     /// Look up a tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.read().tools.get(name).cloned()
+        self.read().tools.get(name).map(Entry::tool)
     }
 
     /// List all registered tool names.
@@ -84,10 +142,13 @@ impl ToolRegistry {
             inner
                 .tools
                 .values()
-                .map(|tool| ToolDefinition {
-                    name: tool.name().to_string(),
-                    description: tool.description().to_string(),
-                    parameters: tool.parameters_schema(),
+                .map(|entry| {
+                    let tool = entry.tool();
+                    ToolDefinition {
+                        name: tool.name().to_string(),
+                        description: tool.description().to_string(),
+                        parameters: tool.parameters_schema(),
+                    }
                 })
                 .collect::<Vec<_>>(),
         );
@@ -113,7 +174,7 @@ impl Clone for ToolRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::KovaError;
+    use crate::mcp::{McpClient, McpToolDefinition};
     use crate::models::ToolResult;
     use async_trait::async_trait;
     use serde_json::json;
@@ -217,6 +278,65 @@ mod tests {
         let tool = registry.get("calc").unwrap();
         assert_eq!(tool.description(), "new desc");
         assert_eq!(registry.list().len(), 1);
+    }
+
+    fn mcp_tool(
+        client: &Arc<McpClient>,
+        server: &str,
+        name: &str,
+        description: &str,
+    ) -> Arc<McpTool> {
+        let definition = McpToolDefinition {
+            name: name.to_string(),
+            description: Some(description.to_string()),
+            input_schema: None,
+        };
+        Arc::new(McpTool::new(definition, Arc::clone(client), server))
+    }
+
+    #[test]
+    fn register_mcp_adds_all_or_nothing() {
+        let client = Arc::new(McpClient::new_for_test());
+        let registry = ToolRegistry::from_tools(vec![make_tool("srv__run", "native")]);
+
+        let result = registry.register_mcp(vec![
+            mcp_tool(&client, "srv", "first", ""),
+            mcp_tool(&client, "srv", "run", ""),
+        ]);
+
+        assert!(matches!(result, Err(KovaError::Build(_))));
+        assert_eq!(registry.list(), vec!["srv__run"]);
+        assert_eq!(registry.get("srv__run").unwrap().description(), "native");
+    }
+
+    #[test]
+    fn register_mcp_conflict_names_both_mcp_tools() {
+        let client = Arc::new(McpClient::new_for_test());
+        let registry = ToolRegistry::new();
+        registry
+            .register_mcp(vec![mcp_tool(&client, "alpha", "beta__run", "")])
+            .unwrap();
+
+        let error = registry
+            .register_mcp(vec![mcp_tool(&client, "alpha__beta", "run", "")])
+            .unwrap_err()
+            .to_string();
+
+        for part in ["\"alpha\"", "\"beta__run\"", "\"alpha__beta\"", "\"run\""] {
+            assert!(error.contains(part), "{part} missing in: {error}");
+        }
+    }
+
+    #[test]
+    fn register_mcp_again_updates_the_definition() {
+        let client = Arc::new(McpClient::new_for_test());
+        let registry = ToolRegistry::new();
+        for description in ["old", "new"] {
+            registry
+                .register_mcp(vec![mcp_tool(&client, "srv", "run", description)])
+                .unwrap();
+            assert_eq!(registry.tool_definitions()[0].description, description);
+        }
     }
 
     #[test]

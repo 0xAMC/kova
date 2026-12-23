@@ -2,6 +2,77 @@
 
 All notable changes to the `kova-sdk` library are documented here.
 
+## 0.12.0 — Tighter tool and client boundaries
+
+### Security
+Upgrade if you use the built-in tools, restrict web access with URL rules, or point a client at an endpoint you do not fully control. Up to 0.11.1:
+
+- the file tools could be led outside `workspace_root` or into `protected_paths`;
+- provider, embedding and MCP clients followed redirects, so keys and prompts could reach another host;
+- web URL rules could cover more or less than they appeared to, and `fetch_text` did not apply `https_only` or the response size cap;
+- secrets and content could show up in `Debug` output, error messages and logs;
+- `search` and `shell` could use unbounded time or memory;
+- `fetch_webpage` could abort the host process, or keep it busy without end, on a deeply nested or otherwise unusual page;
+- an MCP tool could silently replace another tool of the same name.
+
+`shell` is not confined and inherits the host's environment, and without an approval handler every tool runs. File containment only holds against a model whose `shell` calls you approve or do not register. See the [limits](api-reference.md#limits).
+
+### Breaking changes and how to migrate
+- **`WebPolicy::allowed_urls` and `denied_urls` are `Vec<WebRule>`**, no longer `Vec<glob::Pattern>`. Parse with `"example.com".parse::<WebRule>()?`; invalid text is a `KovaError::Build`. The syntax is in the [API reference](api-reference.md#web-rules). Rewrite your patterns, do not just re-parse them: several still parse and now mean something else.
+
+  | Old glob | New rule | What changes |
+  |---|---|---|
+  | `https://example.com/*` | `https://example.com` | Unchanged text also works. An allow rule covers the default port only; add `:*` for others. A deny rule covers every port. |
+  | `https://*.example.com/*` | `https://*.example.com` | Subdomains only. Add `https://example.com` for the domain itself. |
+  | `*example.com*` | `example.com` and `*.example.com` | Two rules. Wildcards inside a host label are errors. As a deny rule the glob also covered `myexample.com`, `example.com.other.net` and URLs with the name in the path or query. The new rules do not; deny each other host by name. |
+  | `*/secret*` | `*/secret` | Covers `/secret` and everything below it, but not `/secretx`, and no longer `/a/secret`: a path starts at the root. |
+  | `*/admin/*` | `*/admin/*` | Unchanged text is accepted but covers less: only what is below `/admin/` at the root, no longer `/a/admin/b`. Add a rule for every place where the directory occurs. |
+  | `*.exe` | none | Unchanged text is accepted but now names the hosts below `exe`, so as a deny rule it covers no file at all. Rules cannot match the end of a path. |
+  | `*/[ab]c` | `*/ac` and `*/bc` | Square brackets in a path are errors. Write a literal bracket as `%5B` or `%5D`. |
+  | `https://example.com/docs/*` | `https://example.com/docs/*` | Covers what is below `/docs/`, not `/docs` itself. |
+  | `https://example.com/docs*` | `https://example.com/docs` | Covers `/docs` and below, not `/docsx`. |
+  | `http://localhost:*/*` | `http://localhost:*` | Any port. |
+  | `*?token=*` | none | Rules cannot match the query or userinfo. |
+
+  Wildcards in the middle of a path are gone. A deny rule that covers less than before gives no error, so test each migrated deny rule against a URL it must refuse. Where a deny rule cannot say what you need, list what is allowed in `allowed_urls` and set `allowlist_only`.
+
+  Some URL paths can be read in more than one way by servers: those with an encoded slash or backslash, a semicolon, or percent-encoding below percent-encoding. An allow rule with a path does not accept them, and a deny rule with a path refuses them on its host. A rule path written that way is an error.
+- **`resolve_for_containment` returns `Result<PathBuf, KovaError>`.** Treat an error as a refusal. `normalize_path` is unchanged, but do not use it to guard a boundary.
+- **New variant `KovaError::Redirected { status }`.** Exhaustive matches need an arm for it.
+- **Provider, embedding and MCP clients never follow redirects.** Any 3xx answer is `Redirected`, and is not retried. Configure the final URL, gateways and MCP servers included.
+- **MCP URLs are sent as configured**, trailing slash included. It used to be removed.
+- **`AgentBuilder::build()` fails on an MCP tool name conflict** with another MCP tool, a `.tool()` tool or a tool already in the registry. Use another server name. Rebuilding on a shared registry works with the same `McpClient`; with a new one, use a fresh registry. A tool that a server lists twice is taken once, with a warning.
+
+### Changed (behavior)
+
+File tools:
+- If `workspace_root` or a protected path cannot be resolved (a link cycle, no permission), every file tool call is refused.
+- A relative protected path is protected under `workspace_root` as well as under the working directory.
+- `edit_file` and `patch_file` refuse files over 10 MiB, as `read_file` does.
+- Devices, FIFOs and other special files are refused; `search` skips them.
+- `search` looks at no more than 200,000 directory entries and says when it stopped early, even with no matches. A directory reached directly and through a link is reported once. Cancelling the turn stops it.
+- `shell` keeps the first and last 128 KiB of each stream. If the last 100 lines of a longer stream do not fit in that, the tail can start inside a line.
+
+Web tools:
+- Proxy settings are ignored. Networks that need a proxy can no longer use `fetch_webpage`, `fetch_text` or `fetch_text_with_headers`.
+- `fetch_text*` enforce `https_only` (on by default) and cut the body at `max_response_bytes`. An `Authorization` header you pass replaces the one made from userinfo in the URL.
+- More address ranges are non-public, among them multicast, benchmarking, documentation, 6to4 and local NAT64. NAT64 `64:ff9b::/96` is judged by the IPv4 address in it.
+- `fetch_webpage` returns a page as plain text, with a note at the start, if it is nested more than about 200 levels deep or would take too much work or memory to extract and convert. Before, such a page could end the process. A page that cannot be read as plain text in time either is an error.
+- `fetch_webpage` no longer reads JSON-LD metadata. A title that a page gives only there is not used, so titles can differ, for example by including the site name.
+- `fetch_webpage` shows a `By` line only if a `<meta>` tag names the author. It no longer guesses the author from JSON-LD or the text of the page. An author line in the text is treated like any other text: it stays if the extraction picks it as part of the article, which often it does not. `raw=true` keeps it.
+- `fetch_webpage` converts pages on tokio's blocking threads, at most one per CPU at a time, so other tasks keep running. If a page is not done after 20 seconds, including the wait for its turn, the result is an error. The conversion itself cannot be stopped and keeps its place until it is done, so several unusual pages can make other calls fail for a while. See the [limits](api-reference.md#limits). A failure inside an HTML library is a tool error, no longer a panic in the turn.
+- `fetch_webpage` indents JSON only up to 256 KiB. Longer bodies are returned as they are.
+- Refusals and errors show only the scheme, host and port of a URL. The `Source:` line of a successful `fetch_webpage` result still shows the whole final URL, userinfo and query included, so the model can cite it.
+
+Secrets and logs:
+- `Debug` of the provider configs and `McpTransport` shows no keys, tokens or header, argument, environment or extra-field values, and only the scheme, host and port of URLs. The Bedrock config and the embedding providers now implement `Debug` the same way.
+- Errors from provider, embedding and MCP requests no longer contain the URL path, query or userinfo.
+- Bedrock logs sizes instead of request, response and stream content. The agent's retry warnings still log the provider's error text, Bedrock's included.
+- `ToolRegistry::register` and `from_tools` still replace a tool of the same name, and now log a warning.
+
+### Notes
+- New direct dependencies, all already in the dependency tree: `icu_normalizer` and `percent-encoding` (`tools`), `encoding_rs` and `html5ever` (`web-tools`).
+
 ## 0.11.1 — Stopping means stopping
 
 ### Fixed

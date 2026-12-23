@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::http_client::endpoint_of;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -9,7 +10,7 @@ const DEFAULT_API_VERSION: &str = "v1beta";
 ///
 /// Authenticates via `x-goog-api-key` header. Use `new()` for required
 /// fields and `with_*` methods for optional settings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeminiProviderConfig {
     /// Base URL of the Gemini API. Defaults to `https://generativelanguage.googleapis.com`.
     pub base_url: String,
@@ -25,6 +26,28 @@ pub struct GeminiProviderConfig {
     /// Token budget for extended thinking. -1 = dynamic (unlimited), 0 = disabled (default),
     /// positive value = cap. Only has effect on thinking-capable models (e.g. gemini-2.5-flash).
     pub thinking_budget: Option<i32>,
+}
+
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for GeminiProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            base_url,
+            model,
+            api_key,
+            timeout,
+            api_version,
+            thinking_budget,
+        } = self;
+        f.debug_struct("GeminiProviderConfig")
+            .field("base_url", &endpoint_of(base_url))
+            .field("model", model)
+            .field("api_key", &api_key.is_some())
+            .field("timeout", timeout)
+            .field("api_version", api_version)
+            .field("thinking_budget", thinking_budget)
+            .finish()
+    }
 }
 
 impl GeminiProviderConfig {
@@ -101,5 +124,21 @@ impl ProviderConfig for GeminiProviderConfig {
     }
     fn timeout(&self) -> Duration {
         self.timeout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let config = GeminiProviderConfig::new("m")
+            .with_base_url("http://MARK:MARK@host.example:8080/MARK?sig=MARK")
+            .with_api_key("MARK");
+        assert_eq!(
+            format!("{config:?}"),
+            r#"GeminiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, api_version: "v1beta", thinking_budget: None }"#
+        );
     }
 }

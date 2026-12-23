@@ -62,6 +62,11 @@ LlmProvider (trait, object-safe)
  └── OllamaProvider             ← reqwest + NDJSON streaming, no auth, /api/chat + /api/tags
 ```
 
+**Redirects**: every HTTP client (providers, embeddings, MCP) is built without
+redirect following, since following would resend credentials and content to a
+host the user did not configure. A 3xx is `KovaError::Redirected`, which is not
+retried. Request errors name only scheme, host and port.
+
 **Streaming contract**: `chat_completion_stream` returns a `Pin<Box<dyn Stream<…> + Send>>`. The agent polls this stream, accumulates `ToolUseDelta` events into complete tool-call records, then executes them after the stream closes. `ThinkingDelta` events surface as `AgentEvent::ThinkingDelta` on `run_stream` but are otherwise ignored by the tool-call accumulator. `ThinkingBlock` events (Anthropic only) instead feed the accumulator, since they must be preserved verbatim as a `ContentBlock::Thinking` — surfacing the text once via `ThinkingDelta` would double it.
 
 **Anthropic path (native Messages API)**: `AnthropicProvider` speaks `POST /v1/messages` directly rather than going through the OpenAI-compatible shape. `AnthropicProviderConfig` defaults `adaptive_thinking` and `cache` to on — every request sends `thinking: {"type": "adaptive"}` and a top-level `cache_control: {"type": "ephemeral"}` that marks the stable prefix (system prompt, tools, prior turns) for Anthropic's prompt cache; `with_effort("low".."max")` maps to `output_config.effort`. It is also the only provider overriding `LlmProvider::count_tokens` with an exact call to `/v1/messages/count_tokens` instead of the offline heuristic. Because Anthropic requires a *signed* thinking block echoed back unchanged on the next tool-use turn, its reasoning output round-trips as `ContentBlock::Thinking { thinking, signature }` in conversation history — the one case where "thinking never touches history" (see below) doesn't hold. Other providers drop `Thinking` blocks when building requests, so cross-provider history stays valid.
@@ -98,12 +103,21 @@ so the SDK takes no dependency on any downstream config types. The two-tier
 feature split keeps the heavy HTML/readability stack out of builds that only need
 the light filesystem/shell tools.
 
-Security boundaries live with the tools that need them: filesystem tools resolve
-and contain paths through `resolve_for_containment` (canonicalizing the deepest
-existing ancestor, so `..` and symlink escapes fail a `starts_with` check), and
-the web tools defend against SSRF by rejecting private/internal addresses and
-pinning the HTTP client to the validated IP. Tool failures are surfaced in-band
-as error `ToolResult`s so the model can recover, not as transport `KovaError`s.
+Security boundaries live with the tools that need them. The file tools resolve a
+path once, following links the way the operating system does, check the result
+against the root and protected paths, and open that same result (`ResolvedPath`
+can only be built by the check). The web tools match parsed URLs against
+`WebRule`s, reject non-public addresses, pin the client to the validated IP and
+ignore proxies. The HTML libraries recurse once per nesting level and take
+disproportionate time on some documents, so `html_guard` parses a page first and
+passes on only what they can handle; the rest is read as plain text. This work runs
+on blocking threads, off the async workers, at most one page per CPU. It cannot be
+stopped, so only the wait for it is limited: an abandoned conversion keeps its slot
+until it is done, or a series of costly pages could take every CPU. `shell` is not confined; approval is
+its only gate. Tool failures are surfaced in-band as error `ToolResult`s so the model can recover, not as
+transport `KovaError`s. The reasons are in
+[ADR 1](adr/0001-tool-and-client-boundaries.md), the remaining limits in the
+[API reference](api-reference.md#limits).
 
 ## InferenceConfig
 
@@ -139,6 +153,8 @@ MCP tools are discovered at build time (via `AgentBuilder::mcp_client`) and regi
 
 Three transports are supported via `McpTransport`: `Stdio` (subprocess), `HttpSse` (legacy static-header HTTP), and `StreamableHttp` (the MCP 2025 transport — `initialize` handshake, `Mcp-Session-Id` tracking, JSON-or-SSE responses). Authentication is decoupled from the transport: `StreamableHttp` accepts an optional `TokenProvider`, and kova attaches the bearer token and retries once on `401` after calling `refresh()`. kova holds no OAuth state — the host owns the flow and token storage.
 
+A tool is registered as `<server_name>__<tool_name>`. Different pairs can give one name, so `AgentBuilder::build` refuses to let an MCP tool replace any other tool: a silent replacement would also inherit its approval.
+
 
 ## Error Design
 
@@ -147,6 +163,7 @@ Three transports are supported via `McpTransport`: `Stdio` (subprocess), `HttpSs
 | Variant | Owner |
 |---------|-------|
 | `Provider`, `Connection`, `Timeout` | Provider layer |
+| `Redirected` | Provider, embedding and MCP clients |
 | `ToolExecution`, `ToolNotFound` | Tool layer |
 | `Mcp` | MCP layer |
 | `Stream` | Streaming layer |
