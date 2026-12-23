@@ -11,11 +11,12 @@ use super::convert::{
 };
 use super::types::{OllamaModelListResponse, OllamaResponse};
 use crate::error::KovaError;
+use crate::http_client::describe;
 use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{body_stream, client, error_from_response, map_request_error};
+use crate::provider::http::{body_stream, client, error_from_response, send};
 
 pub struct OllamaProvider {
     client: Client,
@@ -52,18 +53,11 @@ impl LlmProvider for OllamaProvider {
             let url = self.config.chat_url();
 
             let start = std::time::Instant::now();
-            let response = self
-                .client
-                .post(&url)
-                .json(&request_body)
-                .send()
-                .await
-                .map_err(|e| {
-                    let err = map_request_error(e, self.config.timeout);
-                    tracing::Span::current().record("otel.status_code", "ERROR");
-                    tracing::warn!(error = %err, "LLM request failed");
-                    err
-                })?;
+            let req = self.client.post(&url).json(&request_body);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
+                tracing::Span::current().record("otel.status_code", "ERROR");
+                tracing::warn!(error = %err, "LLM request failed");
+            })?;
 
             if !response.status().is_success() {
                 let err = error_from_response(response).await;
@@ -73,8 +67,10 @@ impl LlmProvider for OllamaProvider {
             }
 
             let ollama_response: OllamaResponse = response.json().await.map_err(|e| {
-                let err =
-                    KovaError::provider_invalid(format!("Failed to deserialize response: {e}"));
+                let err = KovaError::provider_invalid(format!(
+                    "Failed to deserialize response: {}",
+                    describe(e)
+                ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "Failed to deserialize LLM response");
                 err
@@ -112,18 +108,11 @@ impl LlmProvider for OllamaProvider {
             let request_body = format_request(messages, tools, config, &self.config, true);
             let url = self.config.chat_url();
 
-            let response = self
-                .client
-                .post(&url)
-                .json(&request_body)
-                .send()
-                .await
-                .map_err(|e| {
-                    let err = map_request_error(e, self.config.timeout);
-                    tracing::Span::current().record("otel.status_code", "ERROR");
-                    tracing::warn!(error = %err, "LLM stream request failed");
-                    err
-                })?;
+            let req = self.client.post(&url).json(&request_body);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
+                tracing::Span::current().record("otel.status_code", "ERROR");
+                tracing::warn!(error = %err, "LLM stream request failed");
+            })?;
 
             if !response.status().is_success() {
                 let err = error_from_response(response).await;
@@ -149,12 +138,12 @@ impl LlmProvider for OllamaProvider {
         );
         async {
             let url = self.config.tags_url();
-            let response = self.client.get(&url).send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
-                tracing::Span::current().record("otel.status_code", "ERROR");
-                tracing::warn!(error = %err, "List models request failed");
-                err
-            })?;
+            let response = send(self.client.get(&url), self.config.timeout)
+                .await
+                .inspect_err(|err| {
+                    tracing::Span::current().record("otel.status_code", "ERROR");
+                    tracing::warn!(error = %err, "List models request failed");
+                })?;
 
             if !response.status().is_success() {
                 let err = error_from_response(response).await;
@@ -164,8 +153,10 @@ impl LlmProvider for OllamaProvider {
             }
 
             let model_list: OllamaModelListResponse = response.json().await.map_err(|e| {
-                let err =
-                    KovaError::provider_invalid(format!("Failed to deserialize model list: {e}"));
+                let err = KovaError::provider_invalid(format!(
+                    "Failed to deserialize model list: {}",
+                    describe(e)
+                ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 err
             })?;

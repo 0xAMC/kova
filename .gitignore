@@ -22,3 +22,5 @@ target
 CLAUDE.md
 docs/requirements.md
 docs/improvement-plan.md
+.crew/
+.claude/

@@ -220,3 +220,42 @@ fn test_default_timeout_is_300_seconds() {
     assert_eq!(config.timeout, Duration::from_secs(300));
     assert_eq!(config.timeout(), Duration::from_secs(300));
 }
+
+/// Bedrock error text can quote the request, and falls back to the raw body.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn error_body_is_returned_but_not_logged() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(400)
+                .set_body_string(r#"{"__type":"ThrottlingException","detail":"MARKBODY"}"#),
+        )
+        .mount(&server)
+        .await;
+    let config = BedrockProviderConfig::new("us-east-1", "m")
+        .with_credentials("a", "b", None)
+        .with_endpoint_url(server.uri());
+    let provider = BedrockProvider::new(config).await.unwrap();
+    let inference = InferenceConfig::default();
+
+    let errors = [
+        provider.chat_completion(&[], &[], &inference).await.err(),
+        provider
+            .chat_completion_stream(&[], &[], &inference)
+            .await
+            .err(),
+        provider.list_models().await.err(),
+    ];
+    for error in errors {
+        assert!(error.unwrap().to_string().contains("MARKBODY"));
+    }
+    for event in [
+        "Bedrock provider returned error status=429",
+        "Bedrock stream provider returned error status=429",
+        "Bedrock list_models provider returned error status=429",
+    ] {
+        assert!(logs_contain(event), "{event}");
+    }
+    assert!(!logs_contain("MARKBODY"));
+}

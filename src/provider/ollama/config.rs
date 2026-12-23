@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::http_client::endpoint_of;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 use super::types::OllamaThink;
@@ -22,7 +23,7 @@ const DEFAULT_BASE_URL: &str = "http://localhost:11434";
 ///
 /// let provider = OllamaProvider::new(config).unwrap();
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OllamaProviderConfig {
     /// Base URL of the Ollama server. Defaults to `http://localhost:11434`.
     pub base_url: String,
@@ -38,6 +39,32 @@ pub struct OllamaProviderConfig {
     /// Extra generation options merged into the Ollama `options` object.
     /// Common keys: `"top_k"`, `"seed"`, `"stop"`, `"repeat_penalty"`, `"num_ctx"`.
     pub extra_options: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for OllamaProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            base_url,
+            model,
+            timeout,
+            keep_alive,
+            think,
+            extra_options,
+        } = self;
+        // The `Debug` of the map's own key iterator prints the values too.
+        let option_names = extra_options
+            .as_ref()
+            .map(|options| options.keys().collect::<Vec<_>>());
+        f.debug_struct("OllamaProviderConfig")
+            .field("base_url", &endpoint_of(base_url))
+            .field("model", model)
+            .field("timeout", timeout)
+            .field("keep_alive", keep_alive)
+            .field("think", think)
+            .field("extra_options", &option_names)
+            .finish()
+    }
 }
 
 impl OllamaProviderConfig {
@@ -109,5 +136,22 @@ impl ProviderConfig for OllamaProviderConfig {
 
     fn timeout(&self) -> Duration {
         self.timeout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let options = serde_json::Map::from_iter([("top_k".to_string(), "MARK".into())]);
+        let config = OllamaProviderConfig::new("m")
+            .with_base_url("http://MARK:MARK@host.example:8080/MARK?sig=MARK")
+            .with_extra_options(options);
+        assert_eq!(
+            format!("{config:?}"),
+            r#"OllamaProviderConfig { base_url: "http://host.example:8080", model: "m", timeout: 300s, keep_alive: None, think: None, extra_options: Some(["top_k"]) }"#
+        );
     }
 }

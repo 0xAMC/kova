@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::EmbeddingProvider;
 use crate::error::KovaError;
-use crate::provider::http::{error_from_response, map_request_error};
+use crate::http_client::{builder, describe, endpoint_of};
+use crate::provider::http::{error_from_response, send};
 
 /// Embeddings via any OpenAI-compatible `/v1/embeddings` endpoint.
 pub struct OpenAiEmbeddingProvider {
@@ -20,15 +21,36 @@ pub struct OpenAiEmbeddingProvider {
     timeout: Duration,
 }
 
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for OpenAiEmbeddingProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            client: _,
+            base_url,
+            model,
+            api_key,
+            dimensions,
+            timeout,
+        } = self;
+        f.debug_struct("OpenAiEmbeddingProvider")
+            .field("base_url", &endpoint_of(base_url))
+            .field("model", model)
+            .field("api_key", &api_key.is_some())
+            .field("dimensions", dimensions)
+            .field("timeout", timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OpenAiEmbeddingProvider {
     /// `base_url` is the API root (e.g. `https://api.openai.com`);
     /// `/v1/embeddings` is appended.
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Result<Self, KovaError> {
         let timeout = Duration::from_secs(60);
-        let client = Client::builder()
+        let client = builder()
             .timeout(timeout)
             .build()
-            .map_err(|e| KovaError::Connection(e.to_string()))?;
+            .map_err(|e| KovaError::Connection(describe(e)))?;
         Ok(Self {
             client,
             base_url: base_url.into(),
@@ -86,15 +108,15 @@ impl EmbeddingProvider for OpenAiEmbeddingProvider {
         if let Some(ref key) = self.api_key {
             req = req.bearer_auth(key);
         }
-        let response = req
-            .send()
-            .await
-            .map_err(|e| map_request_error(e, self.timeout))?;
+        let response = send(req, self.timeout).await?;
         if !response.status().is_success() {
             return Err(error_from_response(response).await);
         }
         let mut body: EmbeddingResponse = response.json().await.map_err(|e| {
-            KovaError::provider_invalid(format!("Failed to deserialize embeddings: {e}"))
+            KovaError::provider_invalid(format!(
+                "Failed to deserialize embeddings: {}",
+                describe(e)
+            ))
         })?;
         // The API documents order-preservation but carries an index — sort to
         // be safe, then verify completeness.
@@ -117,6 +139,18 @@ impl EmbeddingProvider for OpenAiEmbeddingProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let provider =
+            OpenAiEmbeddingProvider::new("http://MARK:MARK@host.example:8080/MARK?sig=MARK", "m")
+                .unwrap()
+                .with_api_key("MARK");
+        assert_eq!(
+            format!("{provider:?}"),
+            r#"OpenAiEmbeddingProvider { base_url: "http://host.example:8080", model: "m", api_key: true, dimensions: None, timeout: 60s, .. }"#
+        );
+    }
 
     #[test]
     fn request_and_response_wire_shapes() {

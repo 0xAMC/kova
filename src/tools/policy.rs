@@ -8,6 +8,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use super::path::{ResolvedPath, Scope};
+use super::web_rule::WebRule;
+#[cfg(feature = "web-tools")]
+use crate::http_client::endpoint;
+
 /// A realistic desktop-browser User-Agent used by the web tools.
 ///
 /// The default `reqwest` agent is rejected by a large share of sites
@@ -34,6 +39,11 @@ pub struct ToolPolicy {
     /// Directories the file tools may never touch regardless of approval state.
     /// Use this to fence off the host's own configuration and secrets so the
     /// model cannot, for instance, edit a config file to widen its own approvals.
+    /// A relative entry is protected under `workspace_root` and under the current
+    /// working directory. The paths do not have to exist yet.
+    ///
+    /// If an entry or `workspace_root` cannot be resolved for another reason than
+    /// that it does not exist, every file tool call is refused.
     pub protected_paths: Vec<PathBuf>,
     /// Wall-clock limit for one `shell` invocation; on expiry the command is
     /// killed along with everything it started.
@@ -55,61 +65,25 @@ impl Default for ToolPolicy {
 }
 
 impl ToolPolicy {
-    /// Reject writes to protected directories or outside the workspace root.
-    pub(crate) fn check_write_path(&self, path: &Path) -> Result<(), String> {
-        self.check_path(path, "Writes")
+    /// Resolve this policy's own paths, for a tool that checks many paths.
+    pub(crate) fn scope(&self) -> Result<Scope, String> {
+        Scope::new(
+            self.workspace_root.as_deref(),
+            &self.protected_paths,
+            std::env::current_dir().ok().as_deref(),
+        )
     }
 
-    /// Reject reads from protected directories or outside the workspace root.
-    ///
-    /// Reads are confined like writes: protected directories may hold secrets or
-    /// transcripts, and read tools are commonly auto-approved, so containment is
-    /// the only barrier against exfiltrating files into the model's context.
-    pub(crate) fn check_read_path(&self, path: &Path) -> Result<(), String> {
-        self.check_path(path, "Reads")
+    /// Resolve a path argument for reading, or explain why it is refused.
+    /// Relative paths are anchored at the workspace root so the model can use
+    /// repo-relative paths naturally.
+    pub(crate) fn resolve_read(&self, raw: &str) -> Result<ResolvedPath, String> {
+        self.scope()?.resolve_read(Path::new(raw))
     }
 
-    fn check_path(&self, path: &Path, action: &str) -> Result<(), String> {
-        let resolved = resolve_for_containment(path);
-        for protected in &self.protected_paths {
-            let protected = resolve_for_containment(protected);
-            if resolved.starts_with(&protected) {
-                return Err(format!(
-                    "{action} under '{}' are not permitted: it is a protected directory.",
-                    protected.display()
-                ));
-            }
-        }
-        if let Some(root) = &self.workspace_root {
-            let root = resolve_for_containment(root);
-            if !resolved.starts_with(&root) {
-                return Err(format!(
-                    "Path '{}' is outside the workspace root '{}'.",
-                    resolved.display(),
-                    root.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// The directory a relative tool path is resolved against.
-    fn base_dir(&self) -> PathBuf {
-        self.workspace_root
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
-    }
-
-    /// Resolve a path argument: relative paths are anchored at the workspace
-    /// root so the model can use repo-relative paths naturally.
-    pub(crate) fn resolve_arg_path(&self, raw: &str) -> PathBuf {
-        let p = Path::new(raw);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.base_dir().join(p)
-        }
+    /// Like [`Self::resolve_read`], for writing.
+    pub(crate) fn resolve_write(&self, raw: &str) -> Result<ResolvedPath, String> {
+        self.scope()?.resolve_write(Path::new(raw))
     }
 }
 
@@ -131,27 +105,29 @@ impl WebFormat {
     }
 }
 
-/// Resolved, ready-to-enforce guardrails for the network-facing tools. The glob
-/// lists are pre-compiled so each request just matches against them.
+/// Resolved, ready-to-enforce guardrails for the network-facing tools. The URL
+/// rules are parsed when they are built, so each request just matches against them.
 ///
 /// Construct from [`WebPolicy::default`] and override the fields you care about;
 /// the defaults are safe (HTTPS-only, no private hosts).
 #[derive(Debug, Clone)]
 pub struct WebPolicy {
-    /// Allow reaching loopback/private/link-local addresses (off by default to
-    /// block SSRF against cloud metadata and internal services).
+    /// Allow reaching addresses that are not public, such as loopback, private
+    /// and link-local ones (off by default to block SSRF against cloud metadata
+    /// and internal services).
     pub allow_private_hosts: bool,
     /// Reject plain `http://`, requiring `https://`.
     pub https_only: bool,
-    /// When non-empty, a URL must match one of these globs to be fetched.
-    pub allowed_urls: Vec<glob::Pattern>,
+    /// When non-empty, a URL must match one of these rules to be fetched. See
+    /// [`WebRule`] for the syntax.
+    pub allowed_urls: Vec<WebRule>,
     /// Deny-by-default egress: require every URL to match `allowed_urls` even
     /// when that list is empty (so an empty allowlist blocks *all* web access).
     /// Off by default (empty `allowed_urls` allows any URL, subject to the
     /// scheme/host checks).
     pub allowlist_only: bool,
-    /// A URL matching any of these globs is always rejected (wins over allow).
-    pub denied_urls: Vec<glob::Pattern>,
+    /// A URL matching any of these rules is always rejected (wins over allow).
+    pub denied_urls: Vec<WebRule>,
     /// Cap on bytes downloaded before the body is truncated.
     pub max_response_bytes: usize,
     /// Cap on characters returned after extraction.
@@ -180,32 +156,40 @@ impl Default for WebPolicy {
 
 #[cfg(feature = "web-tools")]
 impl WebPolicy {
-    /// Enforce the scheme and allow/deny URL globs against a parsed URL.
-    /// Returns a user-facing message on rejection. The private-host check is
-    /// performed separately during DNS resolution (see the web module).
+    /// Enforce [`https_only`](WebPolicy::https_only), or else that the scheme is
+    /// http or https.
+    pub(crate) fn check_scheme(&self, url: &reqwest::Url) -> Result<(), String> {
+        let reason = match url.scheme() {
+            "https" => return Ok(()),
+            _ if self.https_only => "only https:// URLs are allowed (https_only is enabled)",
+            "http" => return Ok(()),
+            _ => "only http:// and https:// URLs are allowed",
+        };
+        Err(format!("Refusing to fetch '{}': {reason}.", endpoint(url)))
+    }
+
+    /// Enforce the scheme and allow/deny URL rules against a parsed URL.
+    /// Returns a user-facing message on rejection, which leaves out the parts of
+    /// the URL that can carry secrets. The private-host check is performed
+    /// separately during DNS resolution (see the web module).
     pub(crate) fn check_url(&self, url: &reqwest::Url) -> Result<(), String> {
-        let as_str = url.as_str();
-        if self.https_only && url.scheme() != "https" {
+        self.check_scheme(url)?;
+        let target = endpoint(url);
+        if let Some(deny) = self.denied_urls.iter().find(|r| r.denies(url)) {
             return Err(format!(
-                "Refusing to fetch '{as_str}': only https:// URLs are allowed \
-                 (https_only is enabled)."
-            ));
-        }
-        if let Some(deny) = self.denied_urls.iter().find(|p| p.matches(as_str)) {
-            return Err(format!(
-                "Refusing to fetch '{as_str}': it matches a denied URL pattern ('{deny}')."
+                "Refusing to fetch '{target}': it matches a denied URL pattern ('{deny}')."
             ));
         }
         if (self.allowlist_only || !self.allowed_urls.is_empty())
-            && !self.allowed_urls.iter().any(|p| p.matches(as_str))
+            && !self.allowed_urls.iter().any(|r| r.allows(url))
         {
             return Err(if self.allowed_urls.is_empty() {
                 format!(
-                    "Refusing to fetch '{as_str}': web egress is locked down \
+                    "Refusing to fetch '{target}': web egress is locked down \
                      (allowlist-only, and the allowlist is empty)."
                 )
             } else {
-                format!("Refusing to fetch '{as_str}': it is not in the allowlist.")
+                format!("Refusing to fetch '{target}': it is not in the allowlist.")
             });
         }
         Ok(())
@@ -215,9 +199,12 @@ impl WebPolicy {
 /// Lexically normalize `path` to an absolute path, resolving `.` and `..`
 /// without touching the filesystem.
 ///
-/// Relative paths are anchored at the current working directory. Because `..`
-/// is collapsed lexically, this does not follow symlinks — pair it with
-/// [`resolve_for_containment`] when the result guards a security boundary.
+/// Relative paths are anchored at the current working directory.
+///
+/// Do not use the result to guard a security boundary. `..` after a symlink is
+/// collapsed as text, so the result can name a different file than the one the
+/// operating system opens. Use
+/// [`resolve_for_containment`](super::resolve_for_containment) for that.
 pub fn normalize_path(path: &Path) -> PathBuf {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -237,33 +224,6 @@ pub fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// Resolve `path` to a canonical, symlink-free absolute path suitable for
-/// containment checks (`starts_with` against a root or protected directory).
-///
-/// The longest existing prefix is canonicalized (following symlinks), then any
-/// not-yet-existing trailing components are appended. This defeats both `..`
-/// traversal and symlink escapes: a path that canonicalizes outside the
-/// workspace root will fail a `starts_with` test even if its textual form
-/// looked contained.
-pub fn resolve_for_containment(path: &Path) -> PathBuf {
-    let norm = normalize_path(path);
-    let mut existing = norm.as_path();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                existing = parent;
-            }
-            _ => break,
-        }
-    }
-    let canon = existing
-        .canonicalize()
-        .unwrap_or_else(|_| existing.to_path_buf());
-    tail.into_iter().rev().fold(canon, |acc, c| acc.join(c))
 }
 
 #[cfg(test)]
@@ -309,8 +269,8 @@ mod tests {
     #[test]
     fn check_url_denylist_wins_over_allowlist() {
         let policy = WebPolicy {
-            allowed_urls: vec![glob::Pattern::new("https://example.com/*").unwrap()],
-            denied_urls: vec![glob::Pattern::new("*/secret*").unwrap()],
+            allowed_urls: vec!["https://example.com/*".parse().unwrap()],
+            denied_urls: vec!["*/secret".parse().unwrap()],
             ..WebPolicy::default()
         };
         assert!(
@@ -345,7 +305,7 @@ mod tests {
         // With a matching allowlist entry, the same mode permits it.
         let policy = WebPolicy {
             allowlist_only: true,
-            allowed_urls: vec![glob::Pattern::new("https://example.com/*").unwrap()],
+            allowed_urls: vec!["https://example.com/*".parse().unwrap()],
             ..WebPolicy::default()
         };
         assert!(
@@ -353,5 +313,47 @@ mod tests {
                 .check_url(&reqwest::Url::parse("https://example.com/ok").unwrap())
                 .is_ok()
         );
+    }
+
+    #[cfg(feature = "web-tools")]
+    #[test]
+    fn check_url_refusals_name_only_the_endpoint() {
+        let rules = |rule: &str| vec![rule.parse().unwrap()];
+        let open = WebPolicy {
+            https_only: false,
+            ..WebPolicy::default()
+        };
+        let cases = [
+            ("only https://", WebPolicy::default()),
+            (
+                "denied URL pattern",
+                WebPolicy {
+                    denied_urls: rules("example.com"),
+                    ..open.clone()
+                },
+            ),
+            (
+                "allowlist is empty",
+                WebPolicy {
+                    allowlist_only: true,
+                    ..open.clone()
+                },
+            ),
+            (
+                "not in the allowlist",
+                WebPolicy {
+                    allowed_urls: rules("other.com"),
+                    ..open
+                },
+            ),
+        ];
+        let url = "http://MARK:MARK@example.com:8080/MARK?key=MARK#MARK";
+        let url = reqwest::Url::parse(url).unwrap();
+        for (reason, policy) in cases {
+            let err = policy.check_url(&url).unwrap_err();
+            assert!(err.contains(reason), "{reason}: {err}");
+            assert!(err.contains("'http://example.com:8080'"), "{err}");
+            assert!(!err.contains("MARK"), "{err}");
+        }
     }
 }

@@ -10,10 +10,10 @@ Async-first Rust library for building LLM-powered agents. Trait-based architectu
 
 ```toml
 [dependencies]
-kova-sdk = "0.9"
+kova-sdk = "0.12"
 
 # With OpenTelemetry tracing
-kova-sdk = { version = "0.9", features = ["telemetry"] }
+kova-sdk = { version = "0.12", features = ["telemetry"] }
 ```
 
 Or with cargo:
@@ -153,7 +153,7 @@ Skip the AWS dependency tree entirely if you don't need Bedrock:
 
 ```toml
 [dependencies]
-kova-sdk = { version = "0.9", default-features = false, features = ["anthropic"] }
+kova-sdk = { version = "0.12", default-features = false, features = ["anthropic"] }
 ```
 
 Without the `telemetry` feature, `TelemetryConfig::init()` installs a lightweight `tracing_subscriber` — zero OTEL overhead.
@@ -162,7 +162,7 @@ The built-in tools are opt-in to keep the core dependency-light. Enable them and
 
 ```toml
 [dependencies]
-kova-sdk = { version = "0.9", features = ["web-tools"] }
+kova-sdk = { version = "0.12", features = ["web-tools"] }
 ```
 
 ```rust
@@ -180,6 +180,8 @@ for tool in register_all_tools_with_policy(policy) {
 }
 let agent = builder.build()?;
 ```
+
+`workspace_root` and `protected_paths` bind the file tools only. `shell` is not confined and inherits your environment, and without an approval handler every tool runs. Add one with `with_approval_handler`, or leave `shell` out; see [what containment covers](docs/api-reference.md#limits).
 
 ## Documentation
 

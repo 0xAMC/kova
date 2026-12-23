@@ -40,6 +40,23 @@ jobs:
       - name: test (telemetry feature)
         run: cargo test --features telemetry
 
+      - name: test (all features)
+        run: cargo test --all-features
+
+  check-windows:
+    name: check (windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: check
+        run: cargo check --all-features --all-targets
+
   audit:
     name: audit
     runs-on: ubuntu-latest

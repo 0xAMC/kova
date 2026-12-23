@@ -14,7 +14,9 @@
 2. Implement `LlmProvider` for both `chat_completion` (blocking) and `chat_completion_stream` (streaming).
 3. Implement `list_models`.
 4. Gate the module behind a new Cargo feature (empty `[]` unless it pulls its own dependencies, like `bedrock` does) and re-export it from `src/provider/mod.rs` behind `#[cfg(feature = "<name>")]`.
-5. Add tests: wire-format conversion (request/response shapes) as `#[cfg(test)]` unit tests in `convert.rs` is usually enough (see `anthropic`); reach for a `tests/<name>_integration.rs` only when the provider needs real credentials or infra to exercise end-to-end (see `bedrock_integration.rs`).
+5. Build the HTTP client with `provider::http::client` and send every request through `provider::http::send`, so redirects are refused and errors carry no URL (`describe` for body errors).
+6. Write `Debug` for the config by hand, destructuring `Self` without `..`, and show no secret.
+7. Add tests: wire-format conversion (request/response shapes) as `#[cfg(test)]` unit tests in `convert.rs` is usually enough (see `anthropic`); reach for a `tests/<name>_integration.rs` only when the provider needs real credentials or infra to exercise end-to-end (see `bedrock_integration.rs`).
 
 ## Adding a Tool
 
@@ -63,10 +65,33 @@ and `web-tools` features (off by default). When adding or changing one:
   `web-tools` and is `push`ed conditionally in `register_all_tools_with_policy`.
 - **Report tool failures in-band** as `tool_error(...)` results (so the model can
   recover), reserving `Err(KovaError)` for genuine transport faults.
-- **Respect the security boundary.** Filesystem tools resolve paths through
-  `ToolPolicy::resolve_arg_path` and check containment with
-  `resolve_for_containment`; web tools must route through the SSRF validation in
-  `web.rs` (never build an unpinned client). Add tests alongside the tool.
+- **Respect the security boundary.** File tools take a `ResolvedPath` from
+  `ToolPolicy::resolve_read` / `resolve_write` and open that, never the argument.
+  Web tools go through the address check and pinned client in `web.rs` (never
+  build an unpinned one). Add tests alongside the tool.
+
+### Updating the HTML libraries
+
+`src/tools/html_guard.rs` estimates what the HTML libraries will do with a page. Its
+constants were measured with `dom_smoothie` 0.20.0, `htmd` 0.5.6, `scraper` 0.29.0
+and `html5ever` 0.40.1 (0.38.0 inside `htmd`). A new version can need more stack,
+time or memory without failing a test. `scraper` is used without its default
+features, because `errors` keeps every parse error in memory. When one of these
+changes, also in `Cargo.lock` only:
+
+1. Run `cargo tree -i html5ever@<version>` for each version in `Cargo.lock`. The
+   guard, `scraper` and `dom_smoothie` must share one. If the one in `htmd` changed,
+   compare where it reopens formatting elements with `reopening_work`.
+2. Run `cargo test --all-features --lib tools::` in a debug build, which needs the
+   most stack.
+3. Fetch hostile pages just below the limits, each in a process of its own with a
+   time and memory cap, in debug and release: the shapes in the tests of
+   `html_guard.rs` and `deep_pages.rs`, at several sizes. The slowest accepted page
+   took 4 s in release and 6 s in debug. The largest peak was 112 MB of heap, with
+   many small elements that have several attributes. Include pages with many parse
+   errors, such as one of NUL characters.
+4. Compare the results for a set of real pages before and after. None should newly
+   be returned as plain text.
 
 ## Running Tests
 
@@ -76,6 +101,9 @@ cargo test --workspace
 
 # Library only
 cargo test -p kova-sdk
+
+# Everything, including the built-in tools (skipped by default)
+cargo test --all-features
 
 # With OTEL telemetry feature
 cargo test -p kova-sdk --features telemetry
@@ -101,6 +129,14 @@ cargo test -p kova-sdk property
 | `tests/provider_property_tests.rs` | Provider behaviour properties |
 | `tests/telemetry_property_tests.rs` | Telemetry properties |
 | `tests/send_sync_assertions.rs` | Compile-time Send+Sync guards |
+| `tests/file_tools.rs`, `tests/resolve_for_containment.rs` | File tool containment and limits |
+| `tests/web_fetch.rs`, `tests/web_rules.rs`, `tests/web_redirect_rules.rs` | Web tool guardrails and URL rules |
+| `src/tools/web/deep_pages.rs` | Deeply nested and costly pages, fetched in a child process |
+| `tests/web_memory.rs` | Memory that `fetch_webpage` needs for pages made to fill it |
+| `tests/redirects.rs`, `tests/redirected_error.rs`, `tests/mcp_redirected_error.rs` | Redirects are refused |
+| `tests/secrets.rs`, `tests/debug_redaction.rs` | No secrets in `Debug`, errors or logs |
+| `tests/mcp_names.rs`, `tests/tool_name_warnings.rs` | Tool name conflicts |
+| `tests/support/` | Shared clients and MCP stub |
 | `tests/bedrock_integration.rs` | Bedrock provider (requires AWS) |
 | `tests/mock/` | `MockLlmProvider`, mock tools |
 

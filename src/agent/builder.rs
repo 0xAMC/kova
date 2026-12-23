@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::error::KovaError;
@@ -19,10 +20,12 @@ use super::Agent;
 /// one returns `KovaError::Build`.
 ///
 /// `.tool()` and `.tool_registry()` compose: tools registered with `.tool()`
-/// are merged into the provided registry (overwriting same-named entries).
+/// are merged into the provided registry (overwriting same-named entries,
+/// with a warning). MCP tools never overwrite: a name conflict fails `build()`.
 pub struct AgentBuilder {
     provider: Option<Arc<dyn LlmProvider>>,
     tools: Vec<Arc<dyn Tool>>,
+    mcp_tools: Vec<Arc<McpTool>>,
     tool_registry: ToolRegistry,
     system_prompt: Option<String>,
     max_iterations: usize,
@@ -41,6 +44,7 @@ impl AgentBuilder {
         Self {
             provider: None,
             tools: Vec::new(),
+            mcp_tools: Vec::new(),
             tool_registry: ToolRegistry::new(),
             system_prompt: None,
             max_iterations: 10,
@@ -114,14 +118,25 @@ impl AgentBuilder {
     /// The discovered MCP tools are wrapped as [`McpTool`] instances and
     /// added to the agent's tool list alongside any `.tool()` registrations.
     /// Each tool receives a qualified name in the format `{server_name}__{tool_name}`.
+    /// [`build`](Self::build) fails if another tool already uses that name. If
+    /// the server lists a tool twice, the first entry is used.
     pub async fn mcp_client(
         mut self,
         client: Arc<McpClient>,
         server_name: &str,
     ) -> Result<Self, KovaError> {
         let tool_defs = client.tools_list().await?;
+        let mut listed = HashSet::new();
         for def in tool_defs {
-            self.tools.push(Arc::new(McpTool::new(
+            if !listed.insert(def.name.clone()) {
+                tracing::warn!(
+                    server = server_name,
+                    tool = %def.name,
+                    "MCP server listed a tool more than once; the first entry is used"
+                );
+                continue;
+            }
+            self.mcp_tools.push(Arc::new(McpTool::new(
                 def,
                 Arc::clone(&client),
                 server_name,
@@ -172,12 +187,21 @@ impl AgentBuilder {
     /// # Errors
     ///
     /// - `KovaError::Build` if no provider is set.
+    /// - `KovaError::Build` if an MCP tool has the name of a different tool,
+    ///   whether added to this builder or already in the registry. The
+    ///   registry is left unchanged.
     pub fn build(self) -> Result<Agent, KovaError> {
         let provider = self
             .provider
             .ok_or_else(|| KovaError::Build("LlmProvider is required".into()))?;
 
+        let names: HashSet<&str> = self.tools.iter().map(|tool| tool.name()).collect();
+        if let Some(mcp_tool) = self.mcp_tools.iter().find(|t| names.contains(t.name())) {
+            return Err(mcp_tool.name_conflict("a tool added with AgentBuilder::tool"));
+        }
+
         let tool_registry = self.tool_registry;
+        tool_registry.register_mcp(self.mcp_tools)?;
         for tool in self.tools {
             tool_registry.register(tool);
         }

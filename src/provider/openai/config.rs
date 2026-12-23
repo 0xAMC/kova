@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::http_client::endpoint_of;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
@@ -11,7 +12,7 @@ const DEFAULT_MODELS_PATH: &str = "/v1/models";
 /// Covers any OpenAI-compatible REST API: OpenAI, Azure OpenAI, Ollama, vLLM,
 /// LM Studio, etc. Use `new()` for required fields and `with_*` methods for
 /// optional settings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAiProviderConfig {
     /// Base URL of the provider API (e.g., `"https://api.openai.com"`).
     pub base_url: String,
@@ -36,6 +37,36 @@ pub struct OpenAiProviderConfig {
     pub reasoning_effort: Option<String>,
     /// Additional provider-specific key-value settings.
     pub extra: HashMap<String, String>,
+}
+
+// The pattern names every field, so that adding one forces a decision here.
+impl std::fmt::Debug for OpenAiProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            base_url,
+            model,
+            api_key,
+            timeout,
+            max_tokens,
+            temperature,
+            chat_completions_path: _,
+            models_path: _,
+            api_version,
+            reasoning_effort,
+            extra,
+        } = self;
+        f.debug_struct("OpenAiProviderConfig")
+            .field("base_url", &endpoint_of(base_url))
+            .field("model", model)
+            .field("api_key", &api_key.is_some())
+            .field("timeout", timeout)
+            .field("max_tokens", max_tokens)
+            .field("temperature", temperature)
+            .field("api_version", api_version)
+            .field("reasoning_effort", reasoning_effort)
+            .field("extra", &extra.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenAiProviderConfig {
@@ -129,5 +160,25 @@ impl ProviderConfig for OpenAiProviderConfig {
     }
     fn timeout(&self) -> Duration {
         self.timeout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_shows_no_secrets() {
+        let mut config =
+            OpenAiProviderConfig::new("http://MARK:MARK@host.example:8080/MARK?sig=MARK", "m")
+                .with_api_key("MARK")
+                .with_chat_completions_path("/MARK?code=MARK")
+                .with_models_path("/MARK?code=MARK")
+                .with_api_version("v1");
+        config.extra.insert("x-key".into(), "MARK".into());
+        assert_eq!(
+            format!("{config:?}"),
+            r#"OpenAiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, max_tokens: None, temperature: None, api_version: Some("v1"), reasoning_effort: None, extra: ["x-key"], .. }"#
+        );
     }
 }

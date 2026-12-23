@@ -19,11 +19,17 @@
 //! # Security
 //!
 //! The tools enforce, but do not *replace*, an approval layer. [`ToolPolicy`]
-//! confines filesystem reads/writes to a workspace root and blocks
-//! caller-designated protected directories; the web tools guard against SSRF by
-//! refusing private/internal addresses and pinning the connection to the
-//! validated IP. Pair them with a [`ToolApprovalHandler`](crate::ToolApprovalHandler)
-//! for interactive gating.
+//! confines the **file tools** to a workspace root and keeps them out of
+//! protected paths; the web tools guard against SSRF by refusing
+//! private/internal addresses and pinning the connection to the validated IP.
+//!
+//! `shell` is not confined and inherits the host's environment, and without a
+//! [`ToolApprovalHandler`](crate::ToolApprovalHandler) every tool runs. File
+//! containment therefore only holds where `shell` needs approval or is left out.
+//! Protect files that run later, such as `.git/hooks`, too.
+//!
+//! Containment does not stop another process that swaps a directory between the
+//! check and the open, and does not recognise every hard link.
 //!
 //! ```no_run
 //! # #[cfg(feature = "tools")]
@@ -40,11 +46,17 @@
 //! ```
 
 mod fs;
+#[cfg(feature = "web-tools")]
+mod html_guard;
+mod path;
 mod policy;
 mod process;
 mod shell;
 #[cfg(feature = "web-tools")]
 mod web;
+// Rules are part of `WebPolicy`, but only the web tools match against them.
+#[cfg_attr(not(feature = "web-tools"), allow(dead_code))]
+mod web_rule;
 
 use std::sync::Arc;
 
@@ -54,12 +66,12 @@ use crate::models::ToolResult;
 use crate::tool::Tool;
 
 pub use fs::{EditFileTool, ListDirTool, PatchFileTool, ReadFileTool, SearchTool, WriteFileTool};
-pub use policy::{
-    DEFAULT_USER_AGENT, ToolPolicy, WebFormat, WebPolicy, normalize_path, resolve_for_containment,
-};
+pub use path::resolve_for_containment;
+pub use policy::{DEFAULT_USER_AGENT, ToolPolicy, WebFormat, WebPolicy, normalize_path};
 pub use shell::ShellTool;
 #[cfg(feature = "web-tools")]
 pub use web::{FetchWebpageTool, fetch_text, fetch_text_with_headers};
+pub use web_rule::WebRule;
 
 /// Wrap `content` as a successful tool result.
 pub fn tool_result(content: impl Into<String>) -> ToolResult {

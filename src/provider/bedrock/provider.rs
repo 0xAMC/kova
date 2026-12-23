@@ -25,11 +25,12 @@ use super::error::parse_bedrock_error;
 use super::stream::parse_event_stream_frame;
 use super::types::{BedrockConverseResponse, BedrockModelListResponse};
 use crate::error::KovaError;
+use crate::http_client::describe;
 use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{body_stream, client, map_request_error};
+use crate::provider::http::{body_stream, client, send};
 
 pub struct BedrockProvider {
     client: reqwest::Client,
@@ -172,7 +173,7 @@ impl LlmProvider for BedrockProvider {
             let body = serde_json::to_vec(&bedrock_request).map_err(|e| {
                 KovaError::provider_invalid(format!("Failed to serialize request: {e}"))
             })?;
-            tracing::debug!(body = %String::from_utf8_lossy(&body), "Bedrock request body");
+            tracing::debug!(body_bytes = body.len(), "Bedrock request body");
 
             let signed_headers = self.sign_request("POST", &url, &body).await?;
 
@@ -185,11 +186,9 @@ impl LlmProvider for BedrockProvider {
                 req = req.header(name.as_str(), value.as_str());
             }
 
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "Bedrock chat_completion request failed");
-                err
             })?;
 
             let status = response.status();
@@ -197,16 +196,23 @@ impl LlmProvider for BedrockProvider {
                 let body = response.text().await.unwrap_or_default();
                 let err = parse_bedrock_error(status.as_u16(), &body);
                 tracing::Span::current().record("otel.status_code", "ERROR");
-                tracing::warn!(error = %err, "Bedrock provider returned error");
+                tracing::warn!(
+                    status = err.status_code(),
+                    body_bytes = body.len(),
+                    "Bedrock provider returned error"
+                );
                 return Err(err);
             }
 
             let response_text = response.text().await.map_err(|e| {
-                let err = KovaError::provider_invalid(format!("Failed to read response body: {e}"));
+                let err = KovaError::provider_invalid(format!(
+                    "Failed to read response body: {}",
+                    describe(e)
+                ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 err
             })?;
-            tracing::debug!(body = %response_text, "Bedrock response body");
+            tracing::debug!(body_bytes = response_text.len(), "Bedrock response body");
             let bedrock_response: BedrockConverseResponse = serde_json::from_str(&response_text)
                 .map_err(|e| {
                     let err =
@@ -263,7 +269,7 @@ impl LlmProvider for BedrockProvider {
             let body = serde_json::to_vec(&bedrock_request).map_err(|e| {
                 KovaError::provider_invalid(format!("Failed to serialize request: {e}"))
             })?;
-            tracing::debug!(body = %String::from_utf8_lossy(&body), "Bedrock stream request body");
+            tracing::debug!(body_bytes = body.len(), "Bedrock stream request body");
 
             let signed_headers = self.sign_request("POST", &url, &body).await?;
 
@@ -276,11 +282,9 @@ impl LlmProvider for BedrockProvider {
                 req = req.header(name.as_str(), value.as_str());
             }
 
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "Bedrock stream request failed");
-                err
             })?;
 
             let status = response.status();
@@ -288,7 +292,11 @@ impl LlmProvider for BedrockProvider {
                 let body = response.text().await.unwrap_or_default();
                 let err = parse_bedrock_error(status.as_u16(), &body);
                 tracing::Span::current().record("otel.status_code", "ERROR");
-                tracing::warn!(error = %err, "Bedrock stream provider returned error");
+                tracing::warn!(
+                    status = err.status_code(),
+                    body_bytes = body.len(),
+                    "Bedrock stream provider returned error"
+                );
                 return Err(err);
             }
 
@@ -363,11 +371,9 @@ impl LlmProvider for BedrockProvider {
                 req = req.header(name.as_str(), value.as_str());
             }
 
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "Bedrock list_models request failed");
-                err
             })?;
 
             let status = response.status();
@@ -375,13 +381,18 @@ impl LlmProvider for BedrockProvider {
                 let body = response.text().await.unwrap_or_default();
                 let err = parse_bedrock_error(status.as_u16(), &body);
                 tracing::Span::current().record("otel.status_code", "ERROR");
-                tracing::warn!(error = %err, "Bedrock list_models provider returned error");
+                tracing::warn!(
+                    status = err.status_code(),
+                    body_bytes = body.len(),
+                    "Bedrock list_models provider returned error"
+                );
                 return Err(err);
             }
 
             let list_response: BedrockModelListResponse = response.json().await.map_err(|e| {
                 let err = KovaError::provider_invalid(format!(
-                    "Failed to deserialize model list response: {e}"
+                    "Failed to deserialize model list response: {}",
+                    describe(e)
                 ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 err

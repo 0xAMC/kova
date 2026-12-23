@@ -14,8 +14,9 @@ use super::{McpClient, McpToolDefinition};
 /// MCP tools registered via this adapter are indistinguishable from native
 /// tools in the [`ToolRegistry`](crate::tool::registry::ToolRegistry).
 ///
-/// Each `McpTool` carries a qualified name in the format `@<server_name>/<tool_name>`
-/// which uniquely identifies the tool across all connected MCP servers.
+/// Each `McpTool` carries a qualified name in the format `<server_name>__<tool_name>`.
+/// Different pairs can map to one name (`a` + `b__c` and `a__b` + `c`);
+/// [`AgentBuilder::build`](crate::agent::AgentBuilder::build) refuses such a conflict.
 pub struct McpTool {
     definition: McpToolDefinition,
     client: Arc<McpClient>,
@@ -48,6 +49,22 @@ impl McpTool {
     /// The logical server name this tool belongs to.
     pub fn server_name(&self) -> &str {
         &self.server_name
+    }
+
+    /// Whether both adapters call the same tool of the same connected client.
+    pub(crate) fn is_same_tool(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.client, &other.client)
+            && self.server_name == other.server_name
+            && self.definition.name == other.definition.name
+    }
+
+    /// The error for a tool whose qualified name is already used by `holder`.
+    pub(crate) fn name_conflict(&self, holder: &str) -> KovaError {
+        KovaError::Build(format!(
+            "tool {:?} of MCP server {:?} cannot be registered as {:?}: the name is already used by \
+             {holder}; use another server name, or reuse the same McpClient",
+            self.definition.name, self.server_name, self.qualified_name
+        ))
     }
 }
 

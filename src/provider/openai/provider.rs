@@ -9,11 +9,12 @@ use super::config::OpenAiProviderConfig;
 use super::convert::{format_request, format_response, sse_byte_stream_to_events};
 use super::types::{OaiChatCompletionResponse, OaiModelListResponse, OaiStreamOptions};
 use crate::error::KovaError;
+use crate::http_client::describe;
 use crate::models::{
     ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, StreamEvent, ToolDefinition,
 };
 use crate::provider::LlmProvider;
-use crate::provider::http::{body_stream, client, error_from_response, map_request_error};
+use crate::provider::http::{body_stream, client, error_from_response, send};
 
 pub struct OpenAiCompatibleProvider {
     client: Client,
@@ -75,11 +76,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
             let req = self.apply_auth(self.client.post(&url).json(&oai_request));
 
             let start = std::time::Instant::now();
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "LLM request failed");
-                err
             })?;
 
             if !response.status().is_success() {
@@ -90,8 +89,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
             }
 
             let oai_response: OaiChatCompletionResponse = response.json().await.map_err(|e| {
-                let err =
-                    KovaError::provider_invalid(format!("Failed to deserialize response: {e}"));
+                let err = KovaError::provider_invalid(format!(
+                    "Failed to deserialize response: {}",
+                    describe(e)
+                ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "Failed to deserialize LLM response");
                 err
@@ -141,11 +142,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
             let url = self.config.chat_completions_url();
             let req = self.apply_auth(self.client.post(&url).json(&oai_request));
 
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "LLM stream request failed");
-                err
             })?;
 
             if !response.status().is_success() {
@@ -174,11 +173,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
             let url = self.config.models_url();
             let req = self.apply_auth(self.client.get(&url));
 
-            let response = req.send().await.map_err(|e| {
-                let err = map_request_error(e, self.config.timeout);
+            let response = send(req, self.config.timeout).await.inspect_err(|err| {
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 tracing::warn!(error = %err, "List models request failed");
-                err
             })?;
 
             if !response.status().is_success() {
@@ -189,8 +186,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
             }
 
             let model_list: OaiModelListResponse = response.json().await.map_err(|e| {
-                let err =
-                    KovaError::provider_invalid(format!("Failed to deserialize model list: {e}"));
+                let err = KovaError::provider_invalid(format!(
+                    "Failed to deserialize model list: {}",
+                    describe(e)
+                ));
                 tracing::Span::current().record("otel.status_code", "ERROR");
                 err
             })?;

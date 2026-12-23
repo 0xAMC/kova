@@ -244,11 +244,11 @@ pub(super) fn format_stream_event(event: BedrockStreamEvent) -> Option<StreamEve
                 );
                 Some(StreamEvent::ThinkingDelta { text: text.clone() })
             }
-            BedrockContentBlockDelta::ReasoningContent {
-                ref text,
-                ref signature,
-            } => {
-                tracing::debug!(text = ?text, signature = ?signature, "Bedrock ReasoningContent delta (empty/signature-only, skipped)");
+            BedrockContentBlockDelta::ReasoningContent { signature, .. } => {
+                tracing::debug!(
+                    signature_len = signature.map_or(0, |s| s.len()),
+                    "Bedrock ReasoningContent delta (empty/signature-only, skipped)"
+                );
                 None
             }
         },
