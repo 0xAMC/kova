@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::http_client::endpoint_of;
+use crate::media::MediaPolicy;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
@@ -37,6 +38,8 @@ pub struct OpenAiProviderConfig {
     pub reasoning_effort: Option<String>,
     /// Additional provider-specific key-value settings.
     pub extra: HashMap<String, String>,
+    /// Which images and PDFs to send; see [`MediaPolicy`].
+    pub media: MediaPolicy,
 }
 
 // The pattern names every field, so that adding one forces a decision here.
@@ -54,6 +57,7 @@ impl std::fmt::Debug for OpenAiProviderConfig {
             api_version,
             reasoning_effort,
             extra,
+            media,
         } = self;
         f.debug_struct("OpenAiProviderConfig")
             .field("base_url", &endpoint_of(base_url))
@@ -65,6 +69,7 @@ impl std::fmt::Debug for OpenAiProviderConfig {
             .field("api_version", api_version)
             .field("reasoning_effort", reasoning_effort)
             .field("extra", &extra.keys())
+            .field("media", media)
             .finish_non_exhaustive()
     }
 }
@@ -84,6 +89,7 @@ impl OpenAiProviderConfig {
             api_version: None,
             reasoning_effort: None,
             extra: HashMap::new(),
+            media: MediaPolicy::default(),
         }
     }
 
@@ -125,6 +131,12 @@ impl OpenAiProviderConfig {
     /// Set reasoning effort for OpenAI o-series models (`"low"`, `"medium"`, `"high"`).
     pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
         self.reasoning_effort = Some(effort.into());
+        self
+    }
+
+    /// Set which images and PDFs to send.
+    pub fn with_media(mut self, media: MediaPolicy) -> Self {
+        self.media = media;
         self
     }
 
@@ -178,7 +190,7 @@ mod tests {
         config.extra.insert("x-key".into(), "MARK".into());
         assert_eq!(
             format!("{config:?}"),
-            r#"OpenAiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, max_tokens: None, temperature: None, api_version: Some("v1"), reasoning_effort: None, extra: ["x-key"], .. }"#
+            r#"OpenAiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, max_tokens: None, temperature: None, api_version: Some("v1"), reasoning_effort: None, extra: ["x-key"], media: MediaPolicy { images: true, pdfs: true, omit_unsupported: false }, .. }"#
         );
     }
 }

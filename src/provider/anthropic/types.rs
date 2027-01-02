@@ -50,13 +50,38 @@ pub(super) enum WireBlock {
     },
     ToolResult {
         tool_use_id: String,
-        content: String,
+        content: WireResult,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
+    },
+    Image {
+        source: WireSource,
+    },
+    Document {
+        source: WireSource,
     },
     Thinking {
         thinking: String,
         signature: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum WireResult {
+    Text(String),
+    Blocks(Vec<WireBlock>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum WireSource {
+    Base64 {
+        media_type: &'static str,
+        data: String,
+    },
+    Url {
+        url: String,
     },
 }
 

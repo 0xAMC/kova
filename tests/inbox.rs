@@ -141,6 +141,7 @@ impl Tool for Mailer {
         Ok(ToolResult {
             content: "queued".into(),
             is_error: false,
+            media: vec![],
         })
     }
 }
@@ -382,6 +383,7 @@ async fn a_tool_learns_its_call_id() {
             Ok(ToolResult {
                 content: ctx.call_id.clone(),
                 is_error: false,
+                media: vec![],
             })
         }
     }

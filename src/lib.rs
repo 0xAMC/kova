@@ -3,6 +3,7 @@ pub mod embedding;
 pub mod error;
 mod http_client;
 pub mod mcp;
+pub mod media;
 pub mod models;
 pub mod provider;
 pub mod streaming;
@@ -23,6 +24,7 @@ pub mod prelude {
     pub use crate::agent::{Agent, AgentBuilder, AgentEvent, AgentResponse, Inbox, RunOptions};
     pub use crate::embedding::EmbeddingProvider;
     pub use crate::error::{KovaError, ProviderErrorClass};
+    pub use crate::media::{Media, MediaKind, MediaPolicy};
     pub use crate::models::{
         ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
         StreamEvent, ToolDefinition, ToolResult, UsageStats,

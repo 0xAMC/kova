@@ -81,6 +81,10 @@ retried. Request errors name only scheme, host and port.
 
 **Thinking/reasoning across all providers**: chain-of-thought output (OpenAI `reasoning_content`, Bedrock `ReasoningContent`, Gemini `thought: true`, Ollama `thinking` field) is extracted by each provider's converter and placed in `ModelResponse::thinking`. It is never written into the conversation history and is never re-submitted to the LLM. During streaming, reasoning text arrives as `StreamEvent::ThinkingDelta`. Anthropic is the sole exception, per above: its signed thinking blocks are required history, not just display text.
 
+**Media**: each converter skips content it has no use for, so five converters would be five places to lose an image. Every built-in provider therefore passes its messages through `Rules::apply` (`provider/media.rs`) first, which knows what the API takes and turns the rest into an error (from the user) or a note (from a tool). Converters then map whatever is left. Without media the messages come back borrowed, so text-only requests cannot change. The check is in the provider, not in the agent loop, so it also holds for direct callers and wrapped providers; a custom `LlmProvider` handles `ContentBlock::Media` itself.
+
+Media from tools stays in the tool result where the API takes it for all models, and is otherwise relayed in a labelled user message after the last result of the round. Gemini and Bedrock take it in tool results for some models only, and which kind differs, so they relay too: that works for every model with vision, without a list of model ids. The cost is that this tool output has the authority of the user. On Bedrock a one-character assistant message separates relayed media from the results, since several models refuse both in one turn.
+
 ## Tool Execution Model
 
 ```
@@ -115,8 +119,7 @@ on blocking threads, off the async workers, at most one page per CPU. It cannot 
 stopped, so only the wait for it is limited: an abandoned conversion keeps its slot
 until it is done, or a series of costly pages could take every CPU. `shell` is not confined; approval is
 its only gate. Tool failures are surfaced in-band as error `ToolResult`s so the model can recover, not as
-transport `KovaError`s. The reasons are in
-[ADR 1](adr/0001-tool-and-client-boundaries.md), the remaining limits in the
+transport `KovaError`s. The remaining limits are in the
 [API reference](api-reference.md#limits).
 
 ## InferenceConfig
@@ -131,7 +134,7 @@ transport `KovaError`s. The reasons are in
 
 ## Token Counting & Context Budgets
 
-`LlmProvider::count_tokens` defaults to `heuristic_count_tokens` (~4 chars/token plus per-message overhead) so every provider gets a free, offline estimate; Anthropic overrides it with an exact call to `/v1/messages/count_tokens`. The agent's own `context_budget` guard deliberately uses the cheap heuristic on every call rather than a provider's exact counter — an exact count would mean a network round trip before *every* provider call just to decide whether to make one. The heuristic is conservative enough to guard against runaway prompts; call `provider.count_tokens()` directly when a host needs an exact figure (e.g. before a compaction decision).
+`LlmProvider::count_tokens` defaults to `heuristic_count_tokens` (~4 chars/token plus per-message overhead) so every provider gets a free, offline estimate; Anthropic overrides it with an exact call to `/v1/messages/count_tokens`. The agent's own `context_budget` guard deliberately uses the cheap heuristic on every call rather than a provider's exact counter — an exact count would mean a network round trip before *every* provider call just to decide whether to make one. It measures what `LlmProvider::prepare_messages` returns, so media that the provider replaces by a note counts as the note. The heuristic is conservative enough to guard against runaway prompts; call `provider.count_tokens()` directly when a host needs an exact figure (e.g. before a compaction decision).
 
 ## Cancellation
 
@@ -164,6 +167,8 @@ A tool is registered as `<server_name>__<tool_name>`. Different pairs can give o
 |---------|-------|
 | `Provider`, `Connection`, `Timeout` | Provider layer |
 | `Redirected` | Provider, embedding and MCP clients |
+| `InvalidMedia` | `Media` constructors and deserialization |
+| `UnsupportedMedia` | Provider layer, before a request |
 | `ToolExecution`, `ToolNotFound` | Tool layer |
 | `Mcp` | MCP layer |
 | `Stream` | Streaming layer |

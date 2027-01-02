@@ -714,6 +714,7 @@ async fn test_chat_completion_tool_result_round_trip() {
                 tool_use_id: "call-001".to_string(),
                 content: "62°F, cloudy".to_string(),
                 is_error: false,
+                media: vec![],
             }],
         },
     ];

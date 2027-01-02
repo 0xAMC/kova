@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -20,7 +21,7 @@ fn url_encode_model_id(model_id: &str) -> String {
 }
 
 use super::config::BedrockProviderConfig;
-use super::convert::{format_request, format_response, format_stream_event};
+use super::convert::{RULES, format_request, format_response, format_stream_event};
 use super::error::parse_bedrock_error;
 use super::stream::parse_event_stream_frame;
 use super::types::{BedrockConverseResponse, BedrockModelListResponse};
@@ -136,6 +137,13 @@ impl BedrockProvider {
 
 #[async_trait]
 impl LlmProvider for BedrockProvider {
+    fn prepare_messages<'a>(
+        &self,
+        messages: &'a [ConversationMessage],
+    ) -> Result<Cow<'a, [ConversationMessage]>, KovaError> {
+        RULES.apply(messages, &self.config.media)
+    }
+
     async fn chat_completion(
         &self,
         messages: &[ConversationMessage],
@@ -163,8 +171,9 @@ impl LlmProvider for BedrockProvider {
                      support (anthropic, openai-compatible, gemini, ollama)",
                 ));
             }
+            let messages = RULES.apply(messages, &self.config.media)?;
             let bedrock_request = format_request(
-                messages,
+                &messages,
                 tools,
                 config,
                 self.config.additional_model_request_fields.clone(),
@@ -259,8 +268,9 @@ impl LlmProvider for BedrockProvider {
                      support (anthropic, openai-compatible, gemini, ollama)",
                 ));
             }
+            let messages = RULES.apply(messages, &self.config.media)?;
             let bedrock_request = format_request(
-                messages,
+                &messages,
                 tools,
                 config,
                 self.config.additional_model_request_fields.clone(),

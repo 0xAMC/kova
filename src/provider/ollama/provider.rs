@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -7,7 +8,7 @@ use tracing::Instrument;
 
 use super::config::OllamaProviderConfig;
 use super::convert::{
-    format_model_list, format_request, format_response, ndjson_byte_stream_to_events,
+    RULES, format_model_list, format_request, format_response, ndjson_byte_stream_to_events,
 };
 use super::types::{OllamaModelListResponse, OllamaResponse};
 use crate::error::KovaError;
@@ -32,6 +33,13 @@ impl OllamaProvider {
 
 #[async_trait]
 impl LlmProvider for OllamaProvider {
+    fn prepare_messages<'a>(
+        &self,
+        messages: &'a [ConversationMessage],
+    ) -> Result<Cow<'a, [ConversationMessage]>, KovaError> {
+        RULES.apply(messages, &self.config.media)
+    }
+
     async fn chat_completion(
         &self,
         messages: &[ConversationMessage],
@@ -49,7 +57,8 @@ impl LlmProvider for OllamaProvider {
             llm.stop_reason = tracing::field::Empty,
         );
         async {
-            let request_body = format_request(messages, tools, config, &self.config, false);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let request_body = format_request(&messages, tools, config, &self.config, false);
             let url = self.config.chat_url();
 
             let start = std::time::Instant::now();
@@ -105,7 +114,8 @@ impl LlmProvider for OllamaProvider {
             otel.status_code = tracing::field::Empty,
         );
         async {
-            let request_body = format_request(messages, tools, config, &self.config, true);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let request_body = format_request(&messages, tools, config, &self.config, true);
             let url = self.config.chat_url();
 
             let req = self.client.post(&url).json(&request_body);

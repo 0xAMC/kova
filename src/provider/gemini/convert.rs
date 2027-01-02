@@ -4,15 +4,17 @@ use std::pin::Pin;
 use futures::Stream;
 
 use super::types::{
-    GeminiCandidate, GeminiContent, GeminiFunctionCall, GeminiFunctionDeclaration,
-    GeminiFunctionResponse, GeminiGenerationConfig, GeminiPart, GeminiRequest, GeminiResponse,
-    GeminiThinkingConfig, GeminiTool,
+    GeminiCandidate, GeminiContent, GeminiFileData, GeminiFunctionCall, GeminiFunctionDeclaration,
+    GeminiFunctionResponse, GeminiGenerationConfig, GeminiInlineData, GeminiPart, GeminiRequest,
+    GeminiResponse, GeminiThinkingConfig, GeminiTool,
 };
 use crate::error::KovaError;
+use crate::media::{Media, MediaKind, Source, to_base64};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::media::Rules;
 use crate::provider::tool_id::generate_tool_id;
 use crate::streaming::line_stream::{LineOutcome, error_envelope, line_stream_to_events};
 use crate::streaming::sse::{SseLine, parse_sse_data, parse_sse_line};
@@ -109,6 +111,36 @@ fn build_tool_id_map(messages: &[ConversationMessage]) -> HashMap<String, String
 
 // ── Request formatting ─────────────────────────────────────────────
 
+pub(super) const RULES: Rules = Rules {
+    provider: "gemini",
+    refuse: |media| match media.media_type() {
+        Some("image/gif") => Some("the API does not list GIF as a supported format"),
+        _ => None,
+    },
+    in_tool_result: |_| false,
+    relay_limit: |_| usize::MAX,
+};
+
+fn media_part(media: &Media) -> GeminiPart {
+    match media.source() {
+        Source::Bytes { media_type, data } => GeminiPart {
+            inline_data: Some(GeminiInlineData {
+                mime_type: media_type.to_string(),
+                data: to_base64(data),
+            }),
+            ..Default::default()
+        },
+        Source::Url(url) => GeminiPart {
+            file_data: Some(GeminiFileData {
+                file_uri: url.clone(),
+                // The format of an image behind a URL is not known.
+                mime_type: (media.kind() == MediaKind::Pdf).then(|| "application/pdf".to_string()),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
 pub(crate) fn format_request(
     messages: &[ConversationMessage],
     tools: &[ToolDefinition],
@@ -134,6 +166,7 @@ pub(crate) fn format_request(
                                 function_call: None,
                                 function_response: None,
                                 thought_signature: None,
+                                ..Default::default()
                             })
                         } else {
                             None
@@ -161,6 +194,7 @@ pub(crate) fn format_request(
                             tool_use_id,
                             content,
                             is_error,
+                            ..
                         } = b
                         {
                             let name = tool_id_map
@@ -182,6 +216,7 @@ pub(crate) fn format_request(
                                     response,
                                 }),
                                 thought_signature: None,
+                                ..Default::default()
                             })
                         } else {
                             None
@@ -200,18 +235,13 @@ pub(crate) fn format_request(
                 let parts: Vec<GeminiPart> = msg
                     .content
                     .iter()
-                    .filter_map(|b| {
-                        if let ContentBlock::Text { text } = b {
-                            Some(GeminiPart {
-                                text: Some(text.clone()),
-                                thought: None,
-                                function_call: None,
-                                function_response: None,
-                                thought_signature: None,
-                            })
-                        } else {
-                            None
-                        }
+                    .filter_map(|b| match b {
+                        ContentBlock::Text { text } => Some(GeminiPart {
+                            text: Some(text.clone()),
+                            ..Default::default()
+                        }),
+                        ContentBlock::Media(media) => Some(media_part(media)),
+                        _ => None,
                     })
                     .collect();
                 if !parts.is_empty() {
@@ -232,6 +262,7 @@ pub(crate) fn format_request(
                             function_call: None,
                             function_response: None,
                             thought_signature: None,
+                            ..Default::default()
                         }),
                         ContentBlock::ToolUse {
                             id,
@@ -253,11 +284,14 @@ pub(crate) fn format_request(
                                 }),
                                 function_response: None,
                                 thought_signature,
+                                ..Default::default()
                             })
                         }
                         // Signed reasoning blocks are Anthropic-specific;
                         // Gemini carries thought signatures on ToolUse instead.
-                        ContentBlock::ToolResult { .. } | ContentBlock::Thinking { .. } => {}
+                        ContentBlock::ToolResult { .. }
+                        | ContentBlock::Thinking { .. }
+                        | ContentBlock::Media(_) => {}
                     }
                 }
                 if !parts.is_empty() {
@@ -602,6 +636,7 @@ mod tests {
                     tool_use_id: "call-1".to_string(),
                     content: "12:00 PM".to_string(),
                     is_error: false,
+                    media: vec![],
                 }],
             },
         ];
@@ -634,6 +669,7 @@ mod tests {
                     tool_use_id: "call-2".to_string(),
                     content: "boom".to_string(),
                     is_error: true,
+                    media: vec![],
                 }],
             },
         ];
@@ -747,6 +783,7 @@ mod tests {
                 function_call: None,
                 function_response: None,
                 thought_signature: None,
+                ..Default::default()
             }],
         );
         let model_resp = format_response(resp).unwrap();
@@ -770,6 +807,7 @@ mod tests {
                 }),
                 function_response: None,
                 thought_signature: None,
+                ..Default::default()
             }],
         );
         let model_resp = format_response(resp).unwrap();
@@ -800,6 +838,7 @@ mod tests {
                 }),
                 function_response: None,
                 thought_signature: None,
+                ..Default::default()
             }],
         );
         let model_resp = format_response(resp).unwrap();
@@ -819,6 +858,7 @@ mod tests {
                 function_call: None,
                 function_response: None,
                 thought_signature: None,
+                ..Default::default()
             }],
         );
         let model_resp = format_response(resp).unwrap();
@@ -853,6 +893,7 @@ mod tests {
                         function_call: None,
                         function_response: None,
                         thought_signature: None,
+                        ..Default::default()
                     }],
                 }),
                 finish_reason: Some("STOP".to_string()),
@@ -881,6 +922,7 @@ mod tests {
             function_call: None,
             function_response: None,
             thought_signature: None,
+            ..Default::default()
         }
     }
 
@@ -891,6 +933,7 @@ mod tests {
             function_call: None,
             function_response: None,
             thought_signature: None,
+            ..Default::default()
         }
     }
 
@@ -951,6 +994,7 @@ mod tests {
                     function_call: None,
                     function_response: None,
                     thought_signature: None,
+                    ..Default::default()
                 },
                 text_part("response"),
             ],
@@ -1006,6 +1050,7 @@ mod tests {
                         function_call: None,
                         function_response: None,
                         thought_signature: None,
+                        ..Default::default()
                     }],
                 }),
                 finish_reason: None,
@@ -1184,6 +1229,7 @@ mod tests {
                         }),
                         function_response: None,
                         thought_signature: Some("thought-sig-abc".to_string()),
+                        ..Default::default()
                     }],
                 }),
                 finish_reason: None,
@@ -1222,6 +1268,7 @@ mod tests {
                 }),
                 function_response: None,
                 thought_signature: Some("sig-round-trip".to_string()),
+                ..Default::default()
             }],
         );
         let model_resp = format_response(resp).unwrap();

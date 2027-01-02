@@ -424,3 +424,51 @@ mod bedrock_logs {
         );
     }
 }
+
+// ── Media ───────────────────────────────────────────────────────────────────
+
+#[cfg(all(feature = "openai", feature = "ollama"))]
+#[tokio::test]
+async fn media_is_hidden_in_debug_errors_and_logs() {
+    use kova_sdk::media::Media;
+    use kova_sdk::models::*;
+    use kova_sdk::provider::LlmProvider;
+
+    // Base64 keeps this prefix because it is aligned to three bytes.
+    let image = Media::from_bytes(b"\x89PNG\r\n\x1a\n\0MARKPIXELS".as_slice()).unwrap();
+    let url = Media::image_url(format!("{URL}/MARKPATH")).unwrap();
+    let markers = with_url(&["MARKPIXELS", "TUFSS1BJWEVMU", "MARKPATH"]);
+    assert!(
+        serde_json::to_string(&image)
+            .unwrap()
+            .contains("TUFSS1BJWEVMU")
+    );
+
+    let logs = logs();
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    let openai = clients::openai(&server.uri());
+    let ollama = clients::ollama(&server.uri());
+    let providers: [&dyn LlmProvider; 2] = [&openai, &ollama];
+    for media in [image, url] {
+        let messages = [ConversationMessage {
+            role: Role::User,
+            content: vec![ContentBlock::Media(media)],
+        }];
+        assert_hidden("messages", &format!("{messages:?} {messages:#?}"), &markers);
+        for provider in providers {
+            let config = InferenceConfig::default();
+            let err = provider
+                .chat_completion(&messages, &[], &config)
+                .await
+                .unwrap_err();
+            assert_hidden("error", &format!("{err} {err:?}"), &markers);
+        }
+    }
+    let out = logs.text();
+    assert!(out.contains("Media cannot be sent"), "{out}");
+    assert_hidden("logs", &out, &["MARKPIXELS", "TUFSS1BJWEVMU", "MARKPATH"]);
+}

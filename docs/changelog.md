@@ -2,6 +2,36 @@
 
 All notable changes to the `kova-sdk` library are documented here.
 
+## 0.13.0 — Images and PDFs as input
+
+### Added
+- `ContentBlock::Media` with the new `media::Media` type: images (JPEG, PNG, GIF, WebP) and PDFs in user messages, as bytes or as a URL the provider fetches, on all five providers. See [what each provider accepts](api-reference.md#images-and-pdfs).
+- Tools can return media in `ToolResult::media`. Where an API does not take it in tool results, it follows in a labelled user message.
+- MCP images and embedded image or PDF resources reach the model. They were dropped without a trace before, as was the text of embedded resources; content kova cannot pass on is now named in a note.
+- `ToolPolicy::read_file_media` lets `read_file` return images and PDFs (off by default).
+- `MediaPolicy`, set with `with_media` on each provider config: turn images or PDFs off for a model, or send a note instead of failing.
+- `AgentBuilder::tool_media_limits` and `media::omit_older_media` to limit size and cost.
+- `LlmProvider::prepare_messages`, with a default: the conversation as the provider sends it, which the context budget measures. Forward it in a provider that wraps another.
+- `KovaError::InvalidMedia` and `KovaError::UnsupportedMedia`.
+
+### Breaking changes and how to migrate
+- **`ToolResult` has a `media` field** and implements `Default`. Write `ToolResult { content, is_error, ..Default::default() }`, or use `tool_result` and `tool_error` (feature `tools`).
+- **`ContentBlock::ToolResult` has a `media` field.** Add `media: vec![]` where you build one and `..` where you match one.
+- **`ContentBlock` has a `Media` variant.** An exhaustive `match` needs an arm. A custom `LlmProvider` must handle it, and `media` in tool results, itself: kova checks media only in its own providers, and a wildcard arm would drop it silently.
+- **`AgentEvent::ToolCallFinished` has a `media` field.** Add `..` to patterns that list all fields, and `media: vec![]` where you build the event yourself.
+- **`McpClient::tools_call` and `tools_call_with_timeout` return `ToolResult`**, no longer `(String, bool)`: use `result.content` and `result.is_error`.
+- **`ToolPolicy` has a `read_file_media` field, and every provider config a `media` field.** Only literals and patterns that list all fields change.
+- **`KovaError` has two more variants.** An exhaustive `match` needs arms for them.
+
+### Before you upgrade
+- MCP images now reach the model, which costs tokens and fails on models without vision. OpenAI-compatible servers with a strict role order, such as Mistral, may refuse them as well. To keep the old behaviour, set `AgentBuilder::tool_media_limits(0, 0)`, or turn images off in the provider's `MediaPolicy`.
+- Sessions stored by 0.12 load unchanged, and sessions without media can still be read by 0.12. Sessions with media cannot, so a rollback loses access to them.
+
+### Notes
+- Requests without media are the same as in 0.12.
+- New direct dependency, already in the dependency tree: `base64`.
+- The provider mappings follow the documentation and are not yet confirmed with live calls. GIF is refused on Gemini and Ollama for that reason.
+
 ## 0.12.0 — Tighter tool and client boundaries
 
 ### Security

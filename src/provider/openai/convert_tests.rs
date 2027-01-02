@@ -34,7 +34,7 @@ fn sample_oai_response() -> OaiChatCompletionResponse {
             index: 0,
             message: OaiMessage {
                 role: "assistant".to_string(),
-                content: Some("Hi there!".to_string()),
+                content: Some(OaiContent::Text("Hi there!".to_string())),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
@@ -60,7 +60,10 @@ fn test_format_request_basic_text_message() {
     assert_eq!(req.model, "test-model");
     assert_eq!(req.messages.len(), 1);
     assert_eq!(req.messages[0].role, "user");
-    assert_eq!(req.messages[0].content, Some("Hello".to_string()));
+    assert_eq!(
+        req.messages[0].content,
+        Some(OaiContent::Text("Hello".to_string()))
+    );
     assert!(req.messages[0].tool_calls.is_none());
     assert_eq!(req.max_tokens, Some(100));
     assert_eq!(req.temperature, Some(0.7));
@@ -127,12 +130,16 @@ fn test_format_request_tool_result_content_block() {
             tool_use_id: "call_1".to_string(),
             content: "72°F".to_string(),
             is_error: false,
+            media: vec![],
         }],
     }];
     let req = format_request(&messages, &[], &sample_config());
     assert_eq!(req.messages.len(), 1);
     assert_eq!(req.messages[0].role, "tool");
-    assert_eq!(req.messages[0].content, Some("72°F".to_string()));
+    assert_eq!(
+        req.messages[0].content,
+        Some(OaiContent::Text("72°F".to_string()))
+    );
     assert_eq!(req.messages[0].tool_call_id, Some("call_1".to_string()));
 }
 
@@ -319,6 +326,7 @@ fn arb_tool_result_block() -> impl Strategy<Value = ContentBlock> {
             tool_use_id,
             content,
             is_error,
+            media: vec![],
         },
     )
 }
@@ -416,8 +424,7 @@ proptest! {
         let expected_text: String = msg.content.iter().filter_map(|b| {
             if let ContentBlock::Text { text } = b { Some(text.as_str()) } else { None }
         }).collect::<Vec<_>>().join("");
-        prop_assert!(oai_msg.content.is_some());
-        prop_assert_eq!(oai_msg.content.as_deref().unwrap(), &expected_text);
+        prop_assert_eq!(&oai_msg.content, &Some(OaiContent::Text(expected_text)));
         prop_assert!(oai_msg.tool_calls.is_none());
     }
 
@@ -454,7 +461,7 @@ proptest! {
         for (oai_msg, (exp_id, exp_content)) in oai_req.messages.iter().zip(expected_results.iter()) {
             prop_assert_eq!(&oai_msg.role, "tool");
             prop_assert_eq!(oai_msg.tool_call_id.as_deref().unwrap(), *exp_id);
-            prop_assert_eq!(oai_msg.content.as_deref().unwrap(), *exp_content);
+            prop_assert_eq!(&oai_msg.content, &Some(OaiContent::Text(exp_content.to_string())));
         }
     }
 
@@ -465,7 +472,7 @@ proptest! {
             model: "test-model".to_string(),
             choices: vec![OaiChoice {
                 index: 0,
-                message: OaiMessage { role: "assistant".to_string(), content: Some("hello".to_string()),
+                message: OaiMessage { role: "assistant".to_string(), content: Some(OaiContent::Text("hello".to_string())),
                     tool_calls: None, tool_call_id: None, name: None, reasoning_content: None },
                 finish_reason: Some(reason.clone()),
             }],
@@ -482,7 +489,7 @@ proptest! {
             model: "test-model".to_string(),
             choices: vec![OaiChoice {
                 index: 0,
-                message: OaiMessage { role: role.clone(), content: Some("hello".to_string()),
+                message: OaiMessage { role: role.clone(), content: Some(OaiContent::Text("hello".to_string())),
                     tool_calls: None, tool_call_id: None, name: None, reasoning_content: None },
                 finish_reason: Some("stop".to_string()),
             }],

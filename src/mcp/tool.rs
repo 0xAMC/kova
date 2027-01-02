@@ -86,8 +86,7 @@ impl Tool for McpTool {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult, KovaError> {
-        let (content, is_error) = self.client.tools_call(&self.definition.name, args).await?;
-        Ok(ToolResult { content, is_error })
+        self.client.tools_call(&self.definition.name, args).await
     }
 }
 

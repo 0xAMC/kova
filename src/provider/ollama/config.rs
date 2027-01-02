@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::http_client::endpoint_of;
+use crate::media::MediaPolicy;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 use super::types::OllamaThink;
@@ -39,6 +40,8 @@ pub struct OllamaProviderConfig {
     /// Extra generation options merged into the Ollama `options` object.
     /// Common keys: `"top_k"`, `"seed"`, `"stop"`, `"repeat_penalty"`, `"num_ctx"`.
     pub extra_options: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Which images and PDFs to send; see [`MediaPolicy`].
+    pub media: MediaPolicy,
 }
 
 // The pattern names every field, so that adding one forces a decision here.
@@ -51,6 +54,7 @@ impl std::fmt::Debug for OllamaProviderConfig {
             keep_alive,
             think,
             extra_options,
+            media,
         } = self;
         // The `Debug` of the map's own key iterator prints the values too.
         let option_names = extra_options
@@ -63,6 +67,7 @@ impl std::fmt::Debug for OllamaProviderConfig {
             .field("keep_alive", keep_alive)
             .field("think", think)
             .field("extra_options", &option_names)
+            .field("media", media)
             .finish()
     }
 }
@@ -77,6 +82,7 @@ impl OllamaProviderConfig {
             keep_alive: None,
             think: None,
             extra_options: None,
+            media: MediaPolicy::default(),
         }
     }
 
@@ -109,6 +115,12 @@ impl OllamaProviderConfig {
         options: serde_json::Map<String, serde_json::Value>,
     ) -> Self {
         self.extra_options = Some(options);
+        self
+    }
+
+    /// Set which images and PDFs to send.
+    pub fn with_media(mut self, media: MediaPolicy) -> Self {
+        self.media = media;
         self
     }
 
@@ -151,7 +163,7 @@ mod tests {
             .with_extra_options(options);
         assert_eq!(
             format!("{config:?}"),
-            r#"OllamaProviderConfig { base_url: "http://host.example:8080", model: "m", timeout: 300s, keep_alive: None, think: None, extra_options: Some(["top_k"]) }"#
+            r#"OllamaProviderConfig { base_url: "http://host.example:8080", model: "m", timeout: 300s, keep_alive: None, think: None, extra_options: Some(["top_k"]), media: MediaPolicy { images: true, pdfs: true, omit_unsupported: false } }"#
         );
     }
 }

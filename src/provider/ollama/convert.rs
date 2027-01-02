@@ -8,10 +8,12 @@ use super::types::{
     OllamaToolCall, OllamaToolCallFunction, OllamaToolFunction,
 };
 use crate::error::KovaError;
+use crate::media::{Media, MediaKind, Source, to_base64};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelInfo, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::media::Rules;
 use crate::provider::tool_id::generate_tool_id;
 use crate::streaming::line_stream::{LineOutcome, error_envelope, line_stream_to_events};
 
@@ -38,6 +40,29 @@ fn build_options(
     }
 
     if opts.is_empty() { None } else { Some(opts) }
+}
+
+pub(super) const RULES: Rules = Rules {
+    provider: "ollama",
+    refuse: |media| match (media.kind(), media.source()) {
+        (MediaKind::Pdf, _) => Some("the API takes images only"),
+        (_, Source::Url(_)) => Some("the API takes images as bytes, not as a URL"),
+        (_, Source::Bytes { media_type, .. }) if *media_type == "image/gif" => {
+            Some("GIF is not known to work with this API")
+        }
+        _ => None,
+    },
+    in_tool_result: |_| true,
+    relay_limit: |_| usize::MAX,
+};
+
+fn images<'a>(media: impl IntoIterator<Item = &'a Media>) -> Option<Vec<String>> {
+    let images: Vec<_> = media
+        .into_iter()
+        .filter_map(|m| m.bytes())
+        .map(|data| to_base64(data))
+        .collect();
+    (!images.is_empty()).then_some(images)
 }
 
 /// Convert kova's canonical message list to Ollama's flat message array.
@@ -86,13 +111,17 @@ fn build_messages(messages: &[ConversationMessage]) -> Vec<OllamaMessage> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                if !text.is_empty() {
+                let images = images(msg.content.iter().filter_map(|b| match b {
+                    ContentBlock::Media(media) => Some(media),
+                    _ => None,
+                }));
+                if !text.is_empty() || images.is_some() {
                     out.push(OllamaMessage {
                         role: "user".to_string(),
                         content: text,
                         thinking: None,
                         tool_calls: None,
-                        images: None,
+                        images,
                     });
                 }
             }
@@ -154,13 +183,13 @@ fn build_messages(messages: &[ConversationMessage]) -> Vec<OllamaMessage> {
             // Each ToolResult becomes its own `tool`-role message.
             Role::Tool => {
                 for block in &msg.content {
-                    if let ContentBlock::ToolResult { content, .. } = block {
+                    if let ContentBlock::ToolResult { content, media, .. } = block {
                         out.push(OllamaMessage {
                             role: "tool".to_string(),
                             content: content.clone(),
                             thinking: None,
                             tool_calls: None,
-                            images: None,
+                            images: images(media),
                         });
                     }
                 }
@@ -476,6 +505,7 @@ mod tests {
                     tool_use_id: "t1".to_string(),
                     content: "12:00 PM".to_string(),
                     is_error: false,
+                    media: vec![],
                 }],
             },
         ];

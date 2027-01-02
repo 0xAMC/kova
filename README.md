@@ -10,10 +10,10 @@ Async-first Rust library for building LLM-powered agents. Trait-based architectu
 
 ```toml
 [dependencies]
-kova-sdk = "0.12"
+kova-sdk = "0.13"
 
 # With OpenTelemetry tracing
-kova-sdk = { version = "0.12", features = ["telemetry"] }
+kova-sdk = { version = "0.13", features = ["telemetry"] }
 ```
 
 Or with cargo:
@@ -34,6 +34,7 @@ kova
 ├── mcp          # MCP client (stdio / HTTP+SSE / Streamable HTTP + OAuth) + McpTool adapter
 ├── streaming    # SSE / line-framing helpers for provider streams
 ├── telemetry    # TelemetryConfig + MetricsCollector
+├── media        # Images and PDFs as input
 ├── models       # Shared data types (messages, content blocks, events)
 └── error        # Unified KovaError enum
 ```
@@ -115,6 +116,24 @@ Two more knobs for production turns:
 - **Cancellation** — `run_cancellable` / `run_stream_cancellable` take a `CancellationToken` (re-exported in the prelude) and abort mid-provider-call or mid-tool-execution, killing any spawned tool processes, with no partial messages left behind.
 - **Mid-turn input** — give `run_with` / `run_stream_with` an `Inbox` and messages that arrive while the agent works are added before its next model call; the inbox can also hold a finished turn open for more.
 
+## Images and PDFs
+
+```rust
+use kova_sdk::media::Media;
+
+let question = ConversationMessage {
+    role: Role::User,
+    content: vec![
+        ContentBlock::Text { text: "What is in this picture?".into() },
+        ContentBlock::Media(Media::from_bytes(std::fs::read("photo.jpg")?)?),
+    ],
+};
+```
+
+Works with all five providers (Ollama takes images only). Tools and MCP servers can
+return media as well. What a provider cannot take is an error or a note to the model,
+never silently dropped; see [what each provider accepts](docs/api-reference.md#images-and-pdfs).
+
 ## Structured Output & Embeddings
 
 ```rust
@@ -153,7 +172,7 @@ Skip the AWS dependency tree entirely if you don't need Bedrock:
 
 ```toml
 [dependencies]
-kova-sdk = { version = "0.12", default-features = false, features = ["anthropic"] }
+kova-sdk = { version = "0.13", default-features = false, features = ["anthropic"] }
 ```
 
 Without the `telemetry` feature, `TelemetryConfig::init()` installs a lightweight `tracing_subscriber` — zero OTEL overhead.
@@ -162,7 +181,7 @@ The built-in tools are opt-in to keep the core dependency-light. Enable them and
 
 ```toml
 [dependencies]
-kova-sdk = { version = "0.12", features = ["web-tools"] }
+kova-sdk = { version = "0.13", features = ["web-tools"] }
 ```
 
 ```rust

@@ -115,6 +115,7 @@ async fn parallel_tool_calls_partial_failure() {
                     tool_use_id,
                     content,
                     is_error,
+                    ..
                 } = b
                 {
                     Some((tool_use_id.as_str(), content.as_str(), *is_error))

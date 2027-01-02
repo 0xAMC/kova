@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -6,7 +7,7 @@ use reqwest::Client;
 use tracing::Instrument;
 
 use super::config::OpenAiProviderConfig;
-use super::convert::{format_request, format_response, sse_byte_stream_to_events};
+use super::convert::{RULES, format_request, format_response, sse_byte_stream_to_events};
 use super::types::{OaiChatCompletionResponse, OaiModelListResponse, OaiStreamOptions};
 use crate::error::KovaError;
 use crate::http_client::describe;
@@ -52,6 +53,13 @@ impl OpenAiCompatibleProvider {
 
 #[async_trait]
 impl LlmProvider for OpenAiCompatibleProvider {
+    fn prepare_messages<'a>(
+        &self,
+        messages: &'a [ConversationMessage],
+    ) -> Result<Cow<'a, [ConversationMessage]>, KovaError> {
+        RULES.apply(messages, &self.config.media)
+    }
+
     async fn chat_completion(
         &self,
         messages: &[ConversationMessage],
@@ -70,7 +78,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
         );
         async {
             let merged = self.merge_config(config);
-            let mut oai_request = format_request(messages, tools, &merged);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let mut oai_request = format_request(&messages, tools, &merged);
             oai_request.reasoning_effort = self.config.reasoning_effort.clone();
             let url = self.config.chat_completions_url();
             let req = self.apply_auth(self.client.post(&url).json(&oai_request));
@@ -132,7 +141,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
         );
         async {
             let merged = self.merge_config(config);
-            let mut oai_request = format_request(messages, tools, &merged);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let mut oai_request = format_request(&messages, tools, &merged);
             oai_request.reasoning_effort = self.config.reasoning_effort.clone();
             oai_request.stream = Some(true);
             oai_request.stream_options = Some(OaiStreamOptions {

@@ -4,18 +4,72 @@ use futures::Stream;
 use serde_json;
 
 use super::types::{
-    OaiChatCompletionRequest, OaiChatCompletionResponse, OaiFunctionCall, OaiFunctionDefinition,
-    OaiMessage, OaiResponseChunk, OaiToolCall, OaiToolDefinition,
+    OaiChatCompletionRequest, OaiChatCompletionResponse, OaiContent, OaiFile, OaiFunctionCall,
+    OaiFunctionDefinition, OaiImageUrl, OaiMessage, OaiPart, OaiResponseChunk, OaiToolCall,
+    OaiToolDefinition,
 };
 use crate::error::KovaError;
+use crate::media::{Media, MediaKind, Source, to_base64};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::media::Rules;
 use crate::streaming::line_stream::{LineOutcome, error_envelope, line_stream_to_events};
 use crate::streaming::sse::{SseLine, parse_sse_data, parse_sse_line};
 
 // ── Request formatting ─────────────────────────────────────────────
+
+pub(super) const RULES: Rules = Rules {
+    provider: "openai",
+    refuse: |media| match (media.kind(), media.source()) {
+        (MediaKind::Pdf, Source::Url(_)) => Some("the API takes PDFs as bytes, not as a URL"),
+        _ => None,
+    },
+    in_tool_result: |_| false,
+    relay_limit: |_| usize::MAX,
+};
+
+fn media_part(media: &Media) -> OaiPart {
+    let url = match media.source() {
+        Source::Bytes { media_type, data } => {
+            format!("data:{media_type};base64,{}", to_base64(data))
+        }
+        Source::Url(url) => url.clone(),
+    };
+    match media.kind() {
+        MediaKind::Image => OaiPart::ImageUrl {
+            image_url: OaiImageUrl { url },
+        },
+        MediaKind::Pdf => OaiPart::File {
+            file: OaiFile {
+                filename: "document.pdf",
+                file_data: url,
+            },
+        },
+    }
+}
+
+/// Media needs the list form. Text alone stays a plain string, which every
+/// compatible server understands.
+fn message_content(blocks: &[ContentBlock]) -> Option<OaiContent> {
+    if blocks.iter().any(|b| matches!(b, ContentBlock::Media(_))) {
+        let parts = blocks.iter().filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(OaiPart::Text { text: text.clone() }),
+            ContentBlock::Media(media) => Some(media_part(media)),
+            _ => None,
+        });
+        return Some(OaiContent::Parts(parts.collect()));
+    }
+    let texts: Vec<_> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!texts.is_empty()).then(|| OaiContent::Text(texts.concat()))
+}
 
 pub(crate) fn format_request(
     messages: &[ConversationMessage],
@@ -36,7 +90,7 @@ pub(crate) fn format_request(
                 {
                     oai_messages.push(OaiMessage {
                         role: "tool".to_string(),
-                        content: Some(content.clone()),
+                        content: Some(OaiContent::Text(content.clone())),
                         reasoning_content: None,
                         tool_calls: None,
                         tool_call_id: Some(tool_use_id.clone()),
@@ -54,12 +108,10 @@ pub(crate) fn format_request(
             Role::Tool => unreachable!(),
         };
 
-        let mut text_parts = Vec::new();
         let mut tool_calls = Vec::new();
 
         for block in &msg.content {
             match block {
-                ContentBlock::Text { text } => text_parts.push(text.clone()),
                 ContentBlock::ToolUse {
                     id, name, input, ..
                 } => {
@@ -75,17 +127,16 @@ pub(crate) fn format_request(
                 }
                 // Anthropic-signed reasoning blocks don't exist in the
                 // Chat Completions shape; drop them across providers.
-                ContentBlock::ToolResult { .. } | ContentBlock::Thinking { .. } => {}
+                ContentBlock::Text { .. }
+                | ContentBlock::Media(_)
+                | ContentBlock::ToolResult { .. }
+                | ContentBlock::Thinking { .. } => {}
             }
         }
 
         oai_messages.push(OaiMessage {
             role: role_str.to_string(),
-            content: if text_parts.is_empty() {
-                None
-            } else {
-                Some(text_parts.join(""))
-            },
+            content: message_content(&msg.content),
             reasoning_content: None,
             tool_calls: if tool_calls.is_empty() {
                 None
@@ -161,7 +212,7 @@ pub(crate) fn format_response(
     let stop_reason = map_finish_reason(choice.finish_reason.as_deref());
 
     let mut content = Vec::new();
-    if let Some(text) = choice.message.content
+    if let Some(OaiContent::Text(text)) = choice.message.content
         && !text.is_empty()
     {
         content.push(ContentBlock::Text { text });

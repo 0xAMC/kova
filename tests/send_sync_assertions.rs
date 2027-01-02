@@ -22,6 +22,11 @@ fn all_public_types_are_send_sync() {
     assert_send_sync::<kova_sdk::tool::registry::ToolRegistry>();
     assert_send_sync::<kova_sdk::tool::ToolContext>();
 
+    // Media
+    assert_send_sync::<kova_sdk::media::Media>();
+    assert_send_sync::<kova_sdk::media::MediaKind>();
+    assert_send_sync::<kova_sdk::media::MediaPolicy>();
+
     // MCP client
     assert_send_sync::<kova_sdk::mcp::McpClient>();
 }

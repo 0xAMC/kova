@@ -11,9 +11,10 @@ use tokio::sync::Semaphore;
 use tracing::Instrument;
 
 use crate::error::{KovaError, ProviderErrorClass};
+use crate::media::{Media, ToolMediaLimits};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, ResponseFormat, Role,
-    StopReason, StreamEvent, ToolDefinition, UsageStats,
+    StopReason, StreamEvent, ToolDefinition, ToolResult, UsageStats,
 };
 use crate::provider::{LlmProvider, RetryConfig};
 use crate::telemetry::MetricsCollector;
@@ -69,6 +70,8 @@ pub enum AgentEvent {
         name: String,
         result: String,
         is_error: bool,
+        /// Images and PDFs the tool returned.
+        media: Vec<Media>,
     },
     /// A message from the run's [`Inbox`] joined the conversation.
     InputReceived { message: ConversationMessage },
@@ -91,6 +94,7 @@ pub struct Agent {
     max_iterations: usize,
     context_budget: Option<u32>,
     max_concurrent_tools: usize,
+    tool_media_limits: ToolMediaLimits,
     inference_config: InferenceConfig,
     approval_handler: Option<Arc<dyn ToolApprovalHandler>>,
     lifecycle_hook: Option<Arc<dyn ToolLifecycleHook>>,
@@ -457,6 +461,7 @@ impl Agent {
                                     tool_use_id,
                                     content,
                                     is_error,
+                                    media,
                                 } = block
                                 {
                                     yield AgentEvent::ToolCallFinished {
@@ -467,6 +472,7 @@ impl Agent {
                                             .unwrap_or_default(),
                                         result: content.clone(),
                                         is_error: *is_error,
+                                        media: media.clone(),
                                     };
                                 }
                             }
@@ -712,7 +718,8 @@ impl Agent {
         tool_defs: &[ToolDefinition],
     ) -> Result<(), KovaError> {
         if let Some(budget) = self.context_budget {
-            let measured = crate::provider::heuristic_count_tokens(working, tool_defs);
+            let sent = self.provider.prepare_messages(working)?;
+            let measured = crate::provider::heuristic_count_tokens(&sent, tool_defs);
             if measured > budget {
                 return Err(KovaError::ContextBudgetExceeded { measured, budget });
             }
@@ -829,6 +836,12 @@ impl Agent {
         let lifecycle_hook = self.lifecycle_hook.clone();
         let approval_cache = Arc::clone(&self.approval_cache);
         let metrics_collector = self.metrics.clone();
+        let media_limits = self.tool_media_limits;
+        let failed = |content| ToolResult {
+            content,
+            is_error: true,
+            media: vec![],
+        };
 
         let futures: Vec<_> = tool_uses
             .into_iter()
@@ -854,17 +867,16 @@ impl Agent {
                         tracing::Span::current().record("otel.status_code", "ERROR");
                         return (
                             tool_use_id,
-                            format!("Tool execution unavailable: {}", tool_name),
-                            true,
+                            failed(format!("Tool execution unavailable: {}", tool_name)),
                         );
                     }
                     let start = std::time::Instant::now();
 
-                    let (result_content, is_error) = match reg.get(&tool_name) {
+                    let result = match reg.get(&tool_name) {
                         None => {
                             tracing::Span::current().record("otel.status_code", "ERROR");
                             tracing::warn!(tool.name = %tool_name, "Tool not found");
-                            (format!("Tool not found: {}", tool_name), true)
+                            failed(format!("Tool not found: {}", tool_name))
                         }
                         Some(tool) => {
                             // None = approved; Some(reason) = denied with the
@@ -911,34 +923,37 @@ impl Agent {
                             if let Some(denial_msg) = denial {
                                 tracing::Span::current().record("otel.status_code", "ERROR");
                                 tracing::info!(tool.name = %tool_name, "Tool execution denied");
-                                (denial_msg, true)
+                                failed(denial_msg)
                             } else {
                                 if let Some(ref h) = hook {
                                     h.on_tool_start(&tool_name, &input).await;
                                 }
-                                let (content, err_flag) = match tool.call(&ctx, input).await {
-                                    Ok(result) => (result.content, result.is_error),
+                                let mut result = match tool.call(&ctx, input).await {
+                                    Ok(result) => result,
                                     Err(err) => {
                                         tracing::Span::current().record("otel.status_code", "ERROR");
                                         tracing::warn!(tool.name = %tool_name, error = %err, "Tool execution failed");
-                                        (err.to_string(), true)
+                                        failed(err.to_string())
                                     }
                                 };
+                                media_limits.apply(&mut result);
                                 if let Some(ref h) = hook {
-                                    h.on_tool_end(&tool_name, &content, err_flag).await;
+                                    h.on_tool_end(&tool_name, &result.content, result.is_error)
+                                        .await;
                                 }
-                                (content, err_flag)
+                                result
                             }
                         }
                     };
 
+                    let is_error = result.is_error;
                     let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
                     if let Some(m) = &metrics {
                         m.record_tool_invocation(duration_ms, !is_error);
                     }
                     let duration_ms = duration_ms as u64;
                     tracing::info!(tool.name = %tool_name, duration_ms, success = !is_error, "Tool execution complete");
-                    (tool_use_id, result_content, is_error)
+                    (tool_use_id, result)
                 }
                 .instrument(span)
             })
@@ -948,16 +963,15 @@ impl Agent {
 
         results
             .into_iter()
-            .map(
-                |(tool_use_id, result_content, is_error)| ConversationMessage {
-                    role: Role::Tool,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id,
-                        content: result_content,
-                        is_error,
-                    }],
-                },
-            )
+            .map(|(tool_use_id, result)| ConversationMessage {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id,
+                    content: result.content,
+                    is_error: result.is_error,
+                    media: result.media,
+                }],
+            })
             .collect()
     }
 
