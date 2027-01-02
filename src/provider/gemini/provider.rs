@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -6,7 +7,7 @@ use reqwest::Client;
 use tracing::Instrument;
 
 use super::config::GeminiProviderConfig;
-use super::convert::{format_request, format_response, sse_byte_stream_to_events};
+use super::convert::{RULES, format_request, format_response, sse_byte_stream_to_events};
 use super::types::{GeminiModelListResponse, GeminiResponse};
 use crate::error::KovaError;
 use crate::http_client::describe;
@@ -56,6 +57,13 @@ impl GeminiProvider {
 
 #[async_trait]
 impl LlmProvider for GeminiProvider {
+    fn prepare_messages<'a>(
+        &self,
+        messages: &'a [ConversationMessage],
+    ) -> Result<Cow<'a, [ConversationMessage]>, KovaError> {
+        RULES.apply(messages, &self.config.media)
+    }
+
     async fn chat_completion(
         &self,
         messages: &[ConversationMessage],
@@ -74,8 +82,9 @@ impl LlmProvider for GeminiProvider {
         );
         async {
             let merged = self.merge_config(config);
+            let messages = RULES.apply(messages, &self.config.media)?;
             let gemini_request =
-                format_request(messages, tools, &merged, self.config.thinking_budget);
+                format_request(&messages, tools, &merged, self.config.thinking_budget);
             let url = self.config.generate_content_url(&model_name);
             let req = self.apply_auth(self.client.post(&url).json(&gemini_request));
 
@@ -136,8 +145,9 @@ impl LlmProvider for GeminiProvider {
         );
         async {
             let merged = self.merge_config(config);
+            let messages = RULES.apply(messages, &self.config.media)?;
             let gemini_request =
-                format_request(messages, tools, &merged, self.config.thinking_budget);
+                format_request(&messages, tools, &merged, self.config.thinking_budget);
             let url = self.config.stream_generate_content_url(&model_name);
             let req = self.apply_auth(self.client.post(&url).json(&gemini_request));
 

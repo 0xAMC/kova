@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::error::KovaError;
 use crate::mcp::McpClient;
 use crate::mcp::tool::McpTool;
+use crate::media::ToolMediaLimits;
 use crate::models::InferenceConfig;
 use crate::provider::{LlmProvider, RetryConfig};
 use crate::telemetry::MetricsCollector;
@@ -31,6 +32,7 @@ pub struct AgentBuilder {
     max_iterations: usize,
     context_budget: Option<u32>,
     max_concurrent_tools: usize,
+    tool_media_limits: ToolMediaLimits,
     inference_config: InferenceConfig,
     approval_handler: Option<Arc<dyn ToolApprovalHandler>>,
     lifecycle_hook: Option<Arc<dyn ToolLifecycleHook>>,
@@ -50,6 +52,7 @@ impl AgentBuilder {
             max_iterations: 10,
             context_budget: None,
             max_concurrent_tools: 10,
+            tool_media_limits: ToolMediaLimits::default(),
             inference_config: InferenceConfig::default(),
             approval_handler: None,
             lifecycle_hook: None,
@@ -91,6 +94,20 @@ impl AgentBuilder {
     /// Set the maximum number of concurrent tool executions (default: 10).
     pub fn max_concurrent_tools(mut self, n: usize) -> Self {
         self.max_concurrent_tools = n;
+        self
+    }
+
+    /// Set the largest image and PDF, in bytes, that a tool may return to the
+    /// model (default: 3.75 MB and 4.5 MB, what Amazon Bedrock accepts). `0`
+    /// turns a kind off.
+    ///
+    /// Larger items are replaced by a text note, as are any after the tenth in
+    /// one result. Media from the user is never limited.
+    pub fn tool_media_limits(mut self, max_image_bytes: usize, max_pdf_bytes: usize) -> Self {
+        self.tool_media_limits = ToolMediaLimits {
+            image: max_image_bytes,
+            pdf: max_pdf_bytes,
+        };
         self
     }
 
@@ -213,6 +230,7 @@ impl AgentBuilder {
             max_iterations: self.max_iterations,
             context_budget: self.context_budget,
             max_concurrent_tools: self.max_concurrent_tools,
+            tool_media_limits: self.tool_media_limits,
             inference_config: self.inference_config,
             approval_handler: self.approval_handler,
             lifecycle_hook: self.lifecycle_hook,

@@ -106,6 +106,7 @@ impl Tool for MockTool {
         Ok(ToolResult {
             content: self.result_content.clone(),
             is_error: false,
+            media: vec![],
         })
     }
 }

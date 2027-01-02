@@ -30,6 +30,7 @@ impl Tool for PropTool {
         Ok(ToolResult {
             content: "ok".to_string(),
             is_error: false,
+            media: vec![],
         })
     }
 }

@@ -32,6 +32,7 @@ fn arb_tool_result_block() -> impl Strategy<Value = ContentBlock> {
             tool_use_id,
             content,
             is_error,
+            media: vec![],
         }
     })
 }
@@ -190,7 +191,7 @@ fn message_for_block(block: &ContentBlock) -> ConversationMessage {
     let role = match block {
         ContentBlock::Text { .. } => Role::User,
         ContentBlock::ToolUse { .. } => Role::Assistant,
-        ContentBlock::ToolResult { .. } => Role::User,
+        ContentBlock::ToolResult { .. } | ContentBlock::Media(_) => Role::User,
         ContentBlock::Thinking { .. } => Role::Assistant,
     };
     ConversationMessage {
@@ -910,6 +911,7 @@ fn consecutive_user_side_messages_share_one_turn() {
             tool_use_id: id.to_string(),
             content: "ok".to_string(),
             is_error: false,
+            media: vec![],
         }],
     };
     let text = |role, text: &str| ConversationMessage {

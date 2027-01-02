@@ -693,3 +693,96 @@ fn control_shell_keeps_first_and_last_lines_of_large_output() {
     assert!(result.content.contains("truncated"));
     assert!(result.content.len() < 200_000);
 }
+
+// ── images and PDFs ─────────────────────────────────────────────────────────
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
+
+fn with_media(policy: ToolPolicy) -> ToolPolicy {
+    ToolPolicy {
+        read_file_media: true,
+        ..policy
+    }
+}
+
+fn read_file(policy: &ToolPolicy, path: &str) -> ToolResult {
+    call(policy, "read_file", json!({ "path": path }))
+}
+
+#[test]
+fn read_file_returns_media_only_when_allowed() {
+    let (_d, ws) = tmp();
+    std::fs::write(ws.join("a.png"), PNG).unwrap();
+    std::fs::write(ws.join("a.pdf"), b"%PDF-1.7\0").unwrap();
+    let policy = confined(&ws);
+    for (name, media_type) in [("a.png", "image/png"), ("a.pdf", "application/pdf")] {
+        let refused = read_file(&policy, name);
+        assert!(refused.is_error && refused.content.contains("binary"));
+        assert!(refused.media.is_empty());
+
+        let result = read_file(&with_media(policy.clone()), name);
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains(media_type), "{}", result.content);
+        assert_eq!(result.media.len(), 1);
+        assert_eq!(result.media[0].media_type(), Some(media_type));
+        assert_eq!(
+            result.media[0].bytes().unwrap(),
+            &std::fs::read(ws.join(name)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn extension_does_not_matter() {
+    let (_d, ws) = tmp();
+    std::fs::write(ws.join("notes.txt"), PNG).unwrap();
+    std::fs::write(ws.join("text.png"), "just text").unwrap();
+    std::fs::write(ws.join("other.png"), b"\0\0\0").unwrap();
+    let policy = with_media(confined(&ws));
+    assert_eq!(read_file(&policy, "notes.txt").media.len(), 1);
+    let text = read_file(&policy, "text.png");
+    assert_eq!((text.content.as_str(), text.media.len()), ("just text", 0));
+    assert!(read_file(&policy, "other.png").is_error);
+}
+
+#[test]
+fn media_reads_stay_contained() {
+    let (_d, outer) = tmp();
+    let ws = outer.join("ws");
+    mkdir(&ws.join("keys"));
+    std::fs::write(outer.join("a.png"), PNG).unwrap();
+    std::fs::write(ws.join("keys/a.png"), PNG).unwrap();
+    let policy = with_media(protecting(&ws, "keys"));
+    let mut paths = vec!["../a.png", "keys/a.png"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outer.join("a.png"), ws.join("link.png")).unwrap();
+        paths.push("link.png");
+    }
+    for path in paths {
+        let result = read_file(&policy, path);
+        assert!(result.is_error && result.media.is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn media_over_its_limit_is_refused() {
+    let (_d, ws) = tmp();
+    let policy = with_media(confined(&ws));
+    for (start, limit) in [(PNG, 3_750_000), (b"%PDF-1.7", 4_500_000)] {
+        let mut data = start.to_vec();
+        data.resize(limit, 0);
+        std::fs::write(ws.join("file"), &data).unwrap();
+        assert_eq!(read_file(&policy, "file").media.len(), 1);
+
+        data.push(0);
+        std::fs::write(ws.join("file"), &data).unwrap();
+        let result = read_file(&policy, "file");
+        assert!(result.is_error && result.media.is_empty());
+        assert!(
+            result.content.contains(&limit.to_string()),
+            "{}",
+            result.content
+        );
+    }
+}

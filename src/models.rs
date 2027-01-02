@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::media::Media;
+
 // ── Roles ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -33,7 +35,12 @@ pub enum ContentBlock {
         tool_use_id: String,
         content: String,
         is_error: bool,
+        /// Images and PDFs the tool returned beside its text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<Media>,
     },
+    /// An image or PDF. Only valid in user messages.
+    Media(Media),
     /// A model reasoning block that must round-trip verbatim in conversation
     /// history. Anthropic requires the thinking blocks (with their opaque
     /// `signature`) to be passed back unchanged when continuing a tool-use
@@ -237,10 +244,13 @@ pub enum StreamEvent {
 
 // ── Tool Result (used by Tool trait) ───────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ToolResult {
     pub content: String,
     pub is_error: bool,
+    /// Images and PDFs for the model to see, beside the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<Media>,
 }
 
 // ── Model Info ─────────────────────────────────────────────────────

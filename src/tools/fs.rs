@@ -21,6 +21,7 @@ use super::path::{ResolvedPath, Scope};
 use super::policy::ToolPolicy;
 use super::{req_str, tool_error, tool_result};
 use crate::error::KovaError;
+use crate::media::{Media, ToolMediaLimits, recognise};
 use crate::models::ToolResult;
 use crate::tool::Tool;
 
@@ -58,8 +59,14 @@ impl Tool for ReadFileTool {
         "read_file"
     }
     fn description(&self) -> &str {
-        "Read a text file and return its content. Use `offset` (1-based line number) and \
-         `limit` (number of lines) for large files; at most 2000 lines are returned per call."
+        if self.policy.read_file_media {
+            "Read a text file and return its content, or show an image (JPEG, PNG, GIF, WebP) or \
+             PDF. Use `offset` (1-based line number) and `limit` (number of lines) for large text \
+             files; at most 2000 lines are returned per call."
+        } else {
+            "Read a text file and return its content. Use `offset` (1-based line number) and \
+             `limit` (number of lines) for large files; at most 2000 lines are returned per call."
+        }
     }
     fn parameters_schema(&self) -> Value {
         json!({
@@ -85,7 +92,12 @@ impl Tool for ReadFileTool {
             Ok(p) => p,
             Err(reason) => return Ok(tool_error(reason)),
         };
-        let bytes = match resolved.read(READ_MAX_BYTES) {
+        let with_media = self.policy.read_file_media;
+        let size_limit = |start: &[u8]| match recognise(start) {
+            Some((kind, _)) if with_media => ToolMediaLimits::default().for_kind(kind) as u64,
+            _ => READ_MAX_BYTES,
+        };
+        let bytes = match resolved.read_by_format(size_limit) {
             Ok(b) => b,
             Err(e) if e.kind() == ErrorKind::IsADirectory => {
                 return Ok(tool_error(format!(
@@ -94,6 +106,13 @@ impl Tool for ReadFileTool {
             }
             Err(e) => return Ok(tool_error(format!("Cannot read '{path}': {e}"))),
         };
+        if with_media && let Some((_, media_type)) = recognise(&bytes) {
+            return Ok(ToolResult {
+                content: format!("'{path}' ({media_type}, {} bytes)", bytes.len()),
+                is_error: false,
+                media: vec![Media::from_bytes(bytes)?],
+            });
+        }
         if looks_binary(&bytes) {
             return Ok(tool_error(format!("'{path}' appears to be a binary file")));
         }

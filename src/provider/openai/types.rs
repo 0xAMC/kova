@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct OaiMessage {
     pub(crate) role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) content: Option<String>,
+    pub(crate) content: Option<OaiContent>,
     // DeepSeek uses "reasoning_content"; LM Studio / OpenAI o-series uses "reasoning"
     #[serde(alias = "reasoning", skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_content: Option<String>,
@@ -14,6 +14,34 @@ pub(crate) struct OaiMessage {
     pub(crate) tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
+}
+
+/// Responses only ever hold text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub(crate) enum OaiContent {
+    Text(String),
+    #[serde(skip_deserializing)]
+    Parts(Vec<OaiPart>),
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum OaiPart {
+    Text { text: String },
+    ImageUrl { image_url: OaiImageUrl },
+    File { file: OaiFile },
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct OaiImageUrl {
+    pub(crate) url: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct OaiFile {
+    pub(crate) filename: &'static str,
+    pub(crate) file_data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

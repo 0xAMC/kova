@@ -16,7 +16,8 @@
 4. Gate the module behind a new Cargo feature (empty `[]` unless it pulls its own dependencies, like `bedrock` does) and re-export it from `src/provider/mod.rs` behind `#[cfg(feature = "<name>")]`.
 5. Build the HTTP client with `provider::http::client` and send every request through `provider::http::send`, so redirects are refused and errors carry no URL (`describe` for body errors).
 6. Write `Debug` for the config by hand, destructuring `Self` without `..`, and show no secret.
-7. Add tests: wire-format conversion (request/response shapes) as `#[cfg(test)]` unit tests in `convert.rs` is usually enough (see `anthropic`); reach for a `tests/<name>_integration.rs` only when the provider needs real credentials or infra to exercise end-to-end (see `bedrock_integration.rs`).
+7. Declare the media the API takes as `Rules` in `convert.rs`, and call `Rules::apply` on the messages at the top of every method that sends them, so nothing is dropped silently. Add the provider to `tests/media_requests.rs` and `tests/media_tools.rs`.
+8. Add tests: wire-format conversion (request/response shapes) as `#[cfg(test)]` unit tests in `convert.rs` is usually enough (see `anthropic`); reach for a `tests/<name>_integration.rs` only when the provider needs real credentials or infra to exercise end-to-end (see `bedrock_integration.rs`).
 
 ## Adding a Tool
 
@@ -37,7 +38,7 @@ impl Tool for MyTool {
     fn description(&self) -> &str { "Does something useful" }
     fn parameters_schema(&self) -> Value { serde_json::json!({ "type": "object", "properties": {} }) }
     async fn execute(&self, args: Value) -> Result<ToolResult, KovaError> {
-        Ok(ToolResult { content: "done".into(), is_error: false })
+        Ok(ToolResult { content: "done".into(), ..Default::default() })
     }
 }
 ```
@@ -112,6 +113,27 @@ cargo test -p kova-sdk --features telemetry
 cargo test -p kova-sdk property
 ```
 
+### Live tests
+
+`tests/live.rs` calls real providers, which costs money. `cargo test` only compiles
+these tests. Ask for them explicitly, for all providers or for one:
+
+```bash
+cargo test --test live -- --ignored
+cargo test --test live openai -- --ignored --nocapture
+```
+
+A provider is used only if its model is set. Otherwise its tests say `SKIPPED`
+(shown with `--nocapture`) and pass. With a model but without the credentials below,
+they fail. Use models that accept images and, except on Ollama, PDFs.
+
+| Variable | For |
+|----------|-----|
+| `KOVA_LIVE_<PROVIDER>_MODEL` | `ANTHROPIC`, `OPENAI`, `GEMINI`, `BEDROCK`, `OLLAMA` |
+| `KOVA_LIVE_<PROVIDER>_API_KEY` | `ANTHROPIC`, `OPENAI`, `GEMINI` |
+| `KOVA_LIVE_BEDROCK_REGION` | Bedrock, which takes its credentials from the usual AWS chain |
+| `KOVA_LIVE_<PROVIDER>_BASE_URL` | Optional: `OPENAI` (compatible servers), `OLLAMA` |
+
 ## Test Structure
 
 | Location | Purpose |
@@ -136,6 +158,8 @@ cargo test -p kova-sdk property
 | `tests/redirects.rs`, `tests/redirected_error.rs`, `tests/mcp_redirected_error.rs` | Redirects are refused |
 | `tests/secrets.rs`, `tests/debug_redaction.rs` | No secrets in `Debug`, errors or logs |
 | `tests/mcp_names.rs`, `tests/tool_name_warnings.rs` | Tool name conflicts |
+| `tests/media_requests.rs`, `tests/media_tools.rs`, `tests/mcp_media.rs` | Images and PDFs: requests per provider, tools, MCP |
+| `tests/live.rs` | Calls to real providers, on request only |
 | `tests/support/` | Shared clients and MCP stub |
 | `tests/bedrock_integration.rs` | Bedrock provider (requires AWS) |
 | `tests/mock/` | `MockLlmProvider`, mock tools |

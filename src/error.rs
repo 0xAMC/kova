@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::media::MediaKind;
+
 /// Classification of a provider (LLM API) failure.
 ///
 /// Derived from the HTTP status of the provider response (or the provider's
@@ -106,6 +108,19 @@ pub enum KovaError {
     /// heuristic counter, so treat the numbers as approximate.
     #[error("Context budget exceeded: ~{measured} tokens > budget {budget}")]
     ContextBudgetExceeded { measured: u32, budget: u32 },
+
+    /// Content that is not usable as [`Media`](crate::media::Media).
+    #[error("Invalid media: {0}")]
+    InvalidMedia(String),
+
+    /// A conversation holds media that this provider cannot send. Raised
+    /// before any request is made.
+    #[error("The {provider} provider cannot send this {kind}: {reason}")]
+    UnsupportedMedia {
+        provider: &'static str,
+        kind: MediaKind,
+        reason: &'static str,
+    },
 }
 
 impl KovaError {

@@ -38,6 +38,7 @@ impl Tool for Native {
         Ok(ToolResult {
             content: "native".into(),
             is_error: false,
+            media: vec![],
         })
     }
 }

@@ -201,6 +201,7 @@ mod tests {
             Ok(ToolResult {
                 content: "ok".to_string(),
                 is_error: false,
+                media: vec![],
             })
         }
     }

@@ -15,6 +15,8 @@ use crate::error::KovaError;
 
 const MAX_LINKS: usize = 40;
 const MAX_ATTEMPTS: usize = 8;
+/// Enough to tell the format of a file.
+const FORMAT_BYTES: u64 = 16;
 
 /// A symlink-free path that passed the containment check. Only [`Scope`] can
 /// create one, so a tool cannot open a path that was not checked.
@@ -34,11 +36,15 @@ impl ResolvedPath {
     /// Read a regular file of at most `limit` bytes. The error kind is
     /// `IsADirectory` for a directory and `FileTooLarge` above the limit.
     pub(crate) fn read(&self, limit: u64) -> io::Result<Vec<u8>> {
+        self.read_by_format(|_| limit)
+    }
+
+    /// Like [`read`](Self::read), with a limit that depends on the first bytes
+    /// of the file.
+    pub(crate) fn read_by_format(&self, limit: impl FnOnce(&[u8]) -> u64) -> io::Result<Vec<u8>> {
         let file = self.open(OpenOptions::new().read(true))?;
-        if file.metadata()?.len() > limit {
-            return Err(too_large(limit));
-        }
-        read_limited(file, limit)
+        let len = file.metadata()?.len();
+        read_checked(file, len, limit)
     }
 
     /// Replace the content of a regular file, creating it and its parent
@@ -87,6 +93,20 @@ fn require_regular(meta: &Metadata) -> io::Result<()> {
     } else {
         Err(invalid("it is not a regular file"))
     }
+}
+
+fn read_checked(
+    mut reader: impl Read,
+    len: u64,
+    limit: impl FnOnce(&[u8]) -> u64,
+) -> io::Result<Vec<u8>> {
+    let mut start = Vec::new();
+    reader.by_ref().take(FORMAT_BYTES).read_to_end(&mut start)?;
+    let limit = limit(&start);
+    if len > limit {
+        return Err(too_large(limit));
+    }
+    read_limited(start.chain(reader), limit)
 }
 
 /// Read to the end, failing once more than `limit` bytes arrive. A reported file
@@ -783,16 +803,31 @@ mod tests {
         assert!(read(&scope, "keys/new").is_err());
     }
 
+    struct Counting<R>(R, usize);
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_file_over_its_limit_is_refused_after_the_first_bytes() {
+        let mut file = Counting(&b"%PDF-1.7 and a lot more"[..], 0);
+        let limit = |start: &[u8]| if start.starts_with(b"%PDF-") { 20 } else { 99 };
+        let error = read_checked(&mut file, 23, limit).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(file.1, 16);
+
+        for text in ["%PDF-1.7 and more", "", "short"] {
+            let bytes = read_checked(text.as_bytes(), text.len() as u64, limit).unwrap();
+            assert_eq!(bytes, text.as_bytes());
+        }
+    }
+
     #[test]
     fn the_limited_reader_takes_one_byte_more_than_the_limit() {
-        struct Counting<R>(R, usize);
-        impl<R: Read> Read for Counting<R> {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let n = self.0.read(buf)?;
-                self.1 += n;
-                Ok(n)
-            }
-        }
         let mut endless = Counting(io::repeat(b'a'), 0);
         let error = read_limited(&mut endless, 100_000).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);

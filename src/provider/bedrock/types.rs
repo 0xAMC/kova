@@ -44,9 +44,26 @@ pub(crate) enum BedrockContentBlock {
     ReasoningContent {
         reasoning_text: BedrockReasoningText,
     },
+    Image(BedrockMedia),
+    Document(BedrockMedia),
     /// Prompt-cache breakpoint (`{"cachePoint": {"type": "default"}}`).
     /// Request-only; never appears in responses.
     CachePoint(BedrockCachePoint),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct BedrockMedia {
+    pub(crate) format: String,
+    /// Documents only, where it is required.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) source: BedrockSource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct BedrockSource {
+    /// Base64 text.
+    pub(crate) bytes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

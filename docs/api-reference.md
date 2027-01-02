@@ -13,6 +13,7 @@ AgentBuilder::new()
     .context_budget(u32)                          // optional (max prompt tokens; heuristic guard)
     .max_iterations(usize)                        // optional (default: 10)
     .max_concurrent_tools(usize)                  // optional (default: 10)
+    .tool_media_limits(usize, usize)              // optional (bytes per image and PDF from tools)
     .retry_config(RetryConfig)                    // optional (default: 2 retries, exp backoff)
     .metrics(Arc<MetricsCollector>)               // optional
     .with_approval_handler(Arc<dyn ToolApprovalHandler>) // optional
@@ -31,6 +32,7 @@ AgentBuilder::new()
 | `context_budget` | no | `None` | Max prompt tokens per call (heuristic); over-budget fails with `ContextBudgetExceeded` before the request |
 | `max_iterations` | no | `10` | Max tool-call loop iterations |
 | `max_concurrent_tools` | no | `10` | Semaphore cap for parallel tool calls |
+| `tool_media_limits` | no | 3.75 MB, 4.5 MB | Largest image and PDF taken from a tool; `0` turns a kind off |
 | `retry_config` | no | 2 retries | Exponential backoff on transient errors; `RetryConfig::disabled()` to turn off |
 | `metrics` | no | `None` | Agent records LLM latency/tokens/errors + tool durations |
 | `with_approval_handler` | no | `None` | Gates every tool execution; called before `execute`. Without one, every tool runs |
@@ -323,11 +325,125 @@ impl LlmProvider for MyProvider {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, KovaError> { todo!() }
 
+    // Optional — returns the messages unchanged by default. Override it if you replace
+    // content before sending, or forward it if you wrap another provider, so that the
+    // context budget measures what is sent.
+    // fn prepare_messages<'a>(&self, messages: &'a [ConversationMessage]) -> Result<Cow<'a, [ConversationMessage]>, KovaError> { todo!() }
+
     // Optional — defaults to an offline ~4-chars/token heuristic. Override
     // only if your provider has a native counting endpoint (as Anthropic does).
     // async fn count_tokens(&self, messages: &[ConversationMessage], tools: &[ToolDefinition]) -> Result<u32, KovaError> { todo!() }
 }
 ```
+
+kova checks [media](#images-and-pdfs) in its own providers only. A custom one has to send,
+refuse or replace `ContentBlock::Media` and the `media` of tool results itself.
+
+## Images and PDFs
+
+User messages and tool results can hold images (JPEG, PNG, GIF, WebP) and PDFs:
+
+```rust
+use kova_sdk::media::Media;
+
+let message = ConversationMessage {
+    role: Role::User,
+    content: vec![
+        ContentBlock::Text { text: "What does this invoice add up to?".into() },
+        ContentBlock::Media(Media::from_bytes(std::fs::read("invoice.pdf")?)?),
+    ],
+};
+```
+
+`Media::from_bytes` recognises the format by its first bytes and fails with
+`KovaError::InvalidMedia` for anything else. `Media::image_url` and
+`Media::pdf_url` take an `http(s)` URL that the *provider* fetches. kova makes no
+request to it.
+
+| Provider | Image | Image URL | PDF | PDF URL | From tools |
+|---|---|---|---|---|---|
+| Anthropic | yes | yes | yes | yes | in the tool result |
+| OpenAI-compatible | yes | yes | yes | no | relayed |
+| Gemini | no GIF | yes | yes | yes | relayed |
+| Bedrock | yes | no | yes | no | relayed |
+| Ollama | no GIF | no | no | no | in the tool result |
+
+The table is what each API documents. What a model accepts can be less, and kova
+keeps no list of models. These mappings have not been confirmed with live calls
+for this version; [run the live tests](contributing.md#live-tests) for the
+providers and models you depend on.
+
+### Media that cannot be sent
+
+Media from the user that the provider cannot take fails the call with
+`KovaError::UnsupportedMedia { provider, kind, reason }` before any request, and is
+not retried. An answer that ignored the image would look valid. This includes
+messages from an `Inbox`. Media in system or assistant messages always fails.
+
+Every provider config takes a `MediaPolicy`:
+
+```rust
+use kova_sdk::media::MediaPolicy;
+
+let config = OllamaProviderConfig::new("qwen3").with_media(MediaPolicy {
+    images: false,          // this model has no vision
+    omit_unsupported: true, // send a note such as "[image omitted: …]" instead of failing
+    ..Default::default()
+});
+```
+
+### Media from tools
+
+Return it in `ToolResult::media`. MCP `image` items and embedded image or PDF
+resources arrive there too; other MCP content becomes a note in the text, and
+links are not followed.
+
+```rust
+Ok(ToolResult {
+    content: "Screenshot taken".into(),
+    media: vec![Media::from_bytes(png)?],
+    ..Default::default()
+})
+```
+
+- Media over 3.75 MB (image) or 4.5 MB (PDF), or after the tenth item of one
+  result, is replaced by a text note. Change the sizes with
+  `AgentBuilder::tool_media_limits(max_image_bytes, max_pdf_bytes)`; `0` turns a
+  kind off, for example to keep MCP images from the model.
+- Bedrock takes 20 images and 5 PDFs per message. What the tools of one round return
+  beyond that becomes a note too.
+- Media that the API cannot take also becomes a note, and the turn goes on. Media that
+  the API takes but the model rejects ends the turn with the provider's error.
+- *Relayed* means that the media follows the tool results in a user message, after
+  a label that names the tool. Anthropic gets the media of a failed result this way
+  too. The message exists in the request only, never in `new_messages`.
+- `AgentEvent::ToolCallFinished` carries the media, so a host can show it.
+
+**Strict role order.** Some OpenAI-compatible servers, such as Mistral, may refuse a
+user message right after tool results, which ends the turn. This is not confirmed. If
+yours does, keep tool media from the model with `tool_media_limits(0, 0)`.
+
+**Relayed media has the authority of the user.** Text inside an image can try to
+instruct the model, and the label only lowers that risk. Approve tools
+accordingly.
+
+### History, size and privacy
+
+- Media stays in the history and is sent again with every request.
+  `media::omit_older_media(&mut messages, keep)` replaces all but the newest
+  `keep` items by notes. kova never drops media itself.
+- Serialized history holds the bytes as base64. kova 0.12 cannot read messages
+  with media.
+- `heuristic_count_tokens` counts 2,000 tokens per image and 3,000 per started
+  100 KB of PDF. Both are rough. The context budget counts only what the provider
+  would be sent.
+- Several large items can exceed a provider's request limit, and a damaged file, too
+  many pixels or too many pages are only noticed by the provider. Both end the turn
+  with the provider's own error, also for media from tools.
+- `Debug` output, logs and errors written by kova show neither bytes nor URL paths. A
+  provider's own error text is passed on and may repeat a URL.
+- A self-hosted server such as vLLM fetches URLs from inside its own network. Check
+  URLs that come from your users, or send bytes.
 
 ## Structured Output
 
@@ -385,7 +501,7 @@ impl Tool for GetWeather {
     }
     async fn execute(&self, args: Value) -> Result<ToolResult, KovaError> {
         let city = args["city"].as_str().unwrap_or("unknown");
-        Ok(ToolResult { content: format!("72°F, sunny in {city}"), is_error: false })
+        Ok(ToolResult { content: format!("72°F, sunny in {city}"), ..Default::default() })
     }
 }
 ```
@@ -418,7 +534,7 @@ arguments.
 against an injected `ToolPolicy`:
 
 ```toml
-kova-sdk = { version = "0.12", features = ["web-tools"] }
+kova-sdk = { version = "0.13", features = ["web-tools"] }
 ```
 
 | Feature | Tools |
@@ -455,6 +571,7 @@ let agent = builder.build()?;
 | `workspace_root: Option<PathBuf>` | Confines file reads/writes; relative paths resolve here; `shell` cwd. `None` = unconfined |
 | `protected_paths: Vec<PathBuf>` | Paths, with everything below them, that the file tools may never touch (host config, secrets). They need not exist yet. A relative one is protected under `workspace_root` and under the working directory |
 | `shell_timeout: Duration` | Wall-clock cap per `shell` call; on expiry the command is killed along with everything it started |
+| `read_file_media: bool` | Let `read_file` return images (up to 3.75 MB) and PDFs (4.5 MB), recognised by content. Off by default, because it sends the files to the provider |
 | `web: WebPolicy` | `allow_private_hosts`, `https_only`, `allowed_urls`/`denied_urls` ([`WebRule`](#web-rules)), `allowlist_only`, byte/char caps, `default_format`, `user_agent` |
 
 The tools are **config-agnostic**: all constraints come from `ToolPolicy`, so a
@@ -574,7 +691,7 @@ let client = Arc::new(McpClient::connect(McpTransport::StreamableHttp {
 
 // Discover tools / call a tool directly
 let tools = client.tools_list().await?;
-let (content, is_error) = client.tools_call("read_file", json!({"path": "/tmp/test.txt"})).await?;
+let result = client.tools_call("read_file", json!({"path": "/tmp/test.txt"})).await?;
 
 // Register with agent
 let agent = AgentBuilder::new()
@@ -716,6 +833,8 @@ match result {
     Err(KovaError::MaxIterations(n))                 => { /* Tool loop hit cap */ }
     Err(KovaError::Cancelled)                        => { /* Turn cancelled via CancellationToken */ }
     Err(KovaError::ContextBudgetExceeded { measured, budget }) => { /* Prompt over AgentBuilder::context_budget */ }
+    Err(KovaError::InvalidMedia(msg))                => { /* Not an image, PDF or http(s) URL */ }
+    Err(KovaError::UnsupportedMedia { provider, kind, reason }) => { /* Nothing was sent */ }
     Err(KovaError::Serialization(e))                 => { /* JSON error */ }
     Err(KovaError::Io(e))                            => { /* I/O error */ }
     _ => {}
@@ -752,7 +871,7 @@ statuses before classification.
 | Type | Description |
 |------|-------------|
 | `Role` | `User`, `Assistant`, `System`, `Tool` |
-| `ContentBlock` | `Text { text }`, `ToolUse { id, name, input, provider_metadata }`, `ToolResult { tool_use_id, content, is_error }`, `Thinking { thinking, signature }` (Anthropic only; round-trips verbatim in history) |
+| `ContentBlock` | `Text { text }`, `ToolUse { id, name, input, provider_metadata }`, `ToolResult { tool_use_id, content, is_error, media }`, `Media(Media)`, `Thinking { thinking, signature }` (Anthropic only; round-trips verbatim in history) |
 | `ConversationMessage` | `role: Role` + `content: Vec<ContentBlock>` |
 | `ModelResponse` | `content`, `stop_reason`, `usage: Option<UsageStats>`, `thinking: Option<String>` |
 | `StopReason` | `EndTurn`, `ToolUse`, `MaxTokens`, `Unknown(String)` |
@@ -760,6 +879,7 @@ statuses before classification.
 | `InferenceConfig` | `model`, `max_tokens`, `temperature`, `top_p`, `stop_sequences: Option<Vec<String>>`, `response_format: Option<ResponseFormat>` (all `Option`) |
 | `ResponseFormat` | `name: Option<String>` + `schema: Value` — a JSON-schema constraint on the final text; construct via `ResponseFormat::new(schema)` or `::named(name, schema)` |
 | `ToolDefinition` | `name`, `description`, `parameters` (JSON Schema `Value`) |
-| `ToolResult` | `content: String`, `is_error: bool` |
+| `ToolResult` | `content: String`, `is_error: bool`, `media: Vec<Media>` |
+| `Media` | An image or PDF, as bytes or URL; see [Images and PDFs](#images-and-pdfs) |
 | `StreamEvent` | `ContentDelta { text }`, `ThinkingDelta { text }`, `ThinkingBlock { thinking, signature }` (Anthropic; feeds history, not display), `ToolUseDelta { … }`, `StopEvent`, `Error`, `UsageEvent { input_tokens, output_tokens, thinking_tokens, cache_read_tokens, cache_creation_tokens }` |
 | `ModelInfo` | `id`, `object`, `created`, `owned_by` |

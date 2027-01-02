@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::http_client::endpoint_of;
+use crate::media::MediaPolicy;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 /// Percent-encode a string for use in a URL path segment.
@@ -42,6 +43,8 @@ pub struct BedrockProviderConfig {
     pub additional_model_request_fields: Option<serde_json::Value>,
     /// Bedrock prompt caching (cachePoint placement). Opt-in; see [`Self::with_cache`].
     pub cache: bool,
+    /// Which images and PDFs to send; see [`MediaPolicy`].
+    pub media: MediaPolicy,
     base_url: String,
 }
 
@@ -59,6 +62,7 @@ impl std::fmt::Debug for BedrockProviderConfig {
             endpoint_url,
             additional_model_request_fields,
             cache,
+            media,
             base_url,
         } = self;
         // The `Debug` of the map's own key iterator prints the values too.
@@ -77,6 +81,7 @@ impl std::fmt::Debug for BedrockProviderConfig {
             .field("endpoint_url", &endpoint_url.as_deref().map(endpoint_of))
             .field("additional_model_request_fields", &field_names)
             .field("cache", cache)
+            .field("media", media)
             .field("base_url", &endpoint_of(base_url))
             .finish()
     }
@@ -102,6 +107,7 @@ impl BedrockProviderConfig {
             endpoint_url: None,
             additional_model_request_fields: None,
             cache: false,
+            media: MediaPolicy::default(),
             base_url,
         }
     }
@@ -148,6 +154,12 @@ impl BedrockProviderConfig {
         self.additional_model_request_fields = Some(fields);
         self
     }
+
+    /// Set which images and PDFs to send.
+    pub fn with_media(mut self, media: MediaPolicy) -> Self {
+        self.media = media;
+        self
+    }
 }
 
 impl ProviderConfig for BedrockProviderConfig {
@@ -181,7 +193,7 @@ mod tests {
             .with_additional_model_request_fields(serde_json::json!({ "x": { "y": "MARK" } }));
         assert_eq!(
             format!("{config:?}"),
-            r#"BedrockProviderConfig { region: "us-east-1", model_id: "m", profile: Some("dev"), access_key_id: true, secret_access_key: true, session_token: true, timeout: 300s, endpoint_url: Some("http://host.example:8080"), additional_model_request_fields: Some(["x"]), cache: false, base_url: "https://bedrock-runtime.us-east-1.amazonaws.com:443" }"#
+            r#"BedrockProviderConfig { region: "us-east-1", model_id: "m", profile: Some("dev"), access_key_id: true, secret_access_key: true, session_token: true, timeout: 300s, endpoint_url: Some("http://host.example:8080"), additional_model_request_fields: Some(["x"]), cache: false, media: MediaPolicy { images: true, pdfs: true, omit_unsupported: false }, base_url: "https://bedrock-runtime.us-east-1.amazonaws.com:443" }"#
         );
         let config = config.with_additional_model_request_fields("MARK".into());
         assert!(!format!("{config:?}").contains("MARK"), "{config:?}");

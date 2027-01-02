@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Parts ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeminiPart {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -19,6 +19,26 @@ pub(crate) struct GeminiPart {
     // when replaying function calls in subsequent turns.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub(crate) thought_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inline_data: Option<GeminiInlineData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) file_data: Option<GeminiFileData>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GeminiInlineData {
+    pub(crate) mime_type: String,
+    /// Base64 text.
+    pub(crate) data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GeminiFileData {
+    pub(crate) file_uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

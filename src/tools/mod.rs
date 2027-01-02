@@ -78,6 +78,7 @@ pub fn tool_result(content: impl Into<String>) -> ToolResult {
     ToolResult {
         content: content.into(),
         is_error: false,
+        media: vec![],
     }
 }
 
@@ -90,6 +91,7 @@ pub fn tool_error(msg: impl Into<String>) -> ToolResult {
     ToolResult {
         content: msg.into(),
         is_error: true,
+        media: vec![],
     }
 }
 

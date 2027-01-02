@@ -8,17 +8,27 @@ use serde_json::json;
 use super::config::AnthropicProviderConfig;
 use super::types::{
     AnthropicRequest, AnthropicResponse, RespBlock, SseBlockStart, SseDelta, SseError, SseEvent,
-    WireBlock, WireMessage, WireTool, WireUsage,
+    WireBlock, WireMessage, WireResult, WireSource, WireTool, WireUsage,
 };
 use crate::error::KovaError;
+use crate::media::{Media, MediaKind, Source, to_base64};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::media::Rules;
 use crate::streaming::line_stream::{LineOutcome, line_stream_to_events};
 use crate::streaming::sse::{SseLine, parse_sse_data, parse_sse_line};
 
 // ── Request ─────────────────────────────────────────────────────────
+
+pub(super) const RULES: Rules = Rules {
+    provider: "anthropic",
+    refuse: |_| None,
+    // The API takes only text in a result marked as an error.
+    in_tool_result: |is_error| !is_error,
+    relay_limit: |_| usize::MAX,
+};
 
 /// Build a Messages API request from canonical history + tools + config.
 ///
@@ -133,11 +143,25 @@ fn to_wire_block(block: &ContentBlock) -> Option<WireBlock> {
             tool_use_id,
             content,
             is_error,
+            media,
         } => Some(WireBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),
-            content: content.clone(),
+            content: if media.is_empty() {
+                WireResult::Text(content.clone())
+            } else {
+                // The API refuses blank text blocks.
+                let text = (!content.trim().is_empty()).then(|| WireBlock::Text {
+                    text: content.clone(),
+                });
+                WireResult::Blocks(
+                    text.into_iter()
+                        .chain(media.iter().map(media_block))
+                        .collect(),
+                )
+            },
             is_error: *is_error,
         }),
+        ContentBlock::Media(media) => Some(media_block(media)),
         // Only signed thinking blocks are valid to send back; unsigned ones
         // came from another provider (or display-only) and are dropped.
         ContentBlock::Thinking {
@@ -150,6 +174,20 @@ fn to_wire_block(block: &ContentBlock) -> Option<WireBlock> {
         ContentBlock::Thinking {
             signature: None, ..
         } => None,
+    }
+}
+
+fn media_block(media: &Media) -> WireBlock {
+    let source = match media.source() {
+        Source::Bytes { media_type, data } => WireSource::Base64 {
+            media_type,
+            data: to_base64(data),
+        },
+        Source::Url(url) => WireSource::Url { url: url.clone() },
+    };
+    match media.kind() {
+        MediaKind::Image => WireBlock::Image { source },
+        MediaKind::Pdf => WireBlock::Document { source },
     }
 }
 
@@ -458,6 +496,7 @@ mod tests {
                 tool_use_id: "tu_1".into(),
                 content: "42".into(),
                 is_error: false,
+                media: vec![],
             },
         )];
         let req = format_request(

@@ -11,6 +11,8 @@ use tokio::sync::Mutex;
 
 use crate::error::KovaError;
 use crate::http_client::{builder, describe, endpoint_of, reject_redirect};
+use crate::media::from_base64;
+use crate::models::ToolResult;
 
 /// Default per-request timeout for MCP calls (handshake, tools/list, tools/call).
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -145,14 +147,24 @@ struct ToolsListResult {
 }
 
 /// MCP `tools/call` result content item.
+///
+/// The fields that depend on the kind of item are untyped, so that one item of
+/// an unexpected shape does not fail the whole result.
 #[derive(Debug, Deserialize)]
 struct McpCallContentItem {
     #[serde(default)]
-    #[allow(dead_code)]
     text: Option<String>,
     #[serde(default, rename = "type")]
-    #[allow(dead_code)]
     content_type: Option<String>,
+    /// Base64 content of an `image` or `audio` item.
+    #[serde(default)]
+    data: serde_json::Value,
+    /// Embedded content of a `resource` item, as `text` or base64 `blob`.
+    #[serde(default)]
+    resource: serde_json::Value,
+    /// Target of a `resource_link` item.
+    #[serde(default)]
+    uri: serde_json::Value,
 }
 
 /// MCP `tools/call` response.
@@ -161,6 +173,47 @@ struct McpCallResult {
     content: Vec<McpCallContentItem>,
     #[serde(default, rename = "isError")]
     is_error: Option<bool>,
+}
+
+impl McpCallResult {
+    /// Whatever the model cannot be given leaves a note, so that it does not
+    /// take an incomplete result for a complete one.
+    fn into_tool_result(self) -> ToolResult {
+        let mut texts = Vec::new();
+        let mut media = Vec::new();
+        for item in self.content {
+            let kind = item.content_type.unwrap_or_default();
+            let resource = &item.resource;
+            let embedded = resource["text"].as_str().map(str::to_string);
+            if let Some(text) = item.text.or(embedded) {
+                texts.push(text);
+                continue;
+            }
+            let data = match kind.as_str() {
+                "image" => item.data.as_str(),
+                "resource" => resource["blob"].as_str(),
+                "resource_link" => {
+                    let uri = item.uri.as_str().unwrap_or_default();
+                    texts.push(format!("[link to resource {uri:?}, not read]"));
+                    continue;
+                }
+                _ => None,
+            };
+            match data.map(from_base64) {
+                Some(Ok(item)) => media.push(item),
+                Some(Err(e)) => texts.push(match resource["uri"].as_str() {
+                    None => format!("[{kind} omitted: {e}]"),
+                    Some(uri) => format!("[{kind} {uri:?} omitted: {e}]"),
+                }),
+                None => texts.push(format!("[{kind:?} content omitted: not supported]")),
+            }
+        }
+        ToolResult {
+            content: texts.join("\n"),
+            is_error: self.is_error.unwrap_or(false),
+            media,
+        }
+    }
 }
 
 /// Internal state for a stdio-based MCP connection.
@@ -390,11 +443,15 @@ impl McpClient {
     }
 
     /// Invoke a tool on the MCP server.
+    ///
+    /// Images and PDFs arrive as [`ToolResult::media`]. Content that is neither
+    /// text nor one of these is named in a note in the text. Links are not
+    /// followed.
     pub async fn tools_call(
         &self,
         tool_name: &str,
         arguments: serde_json::Value,
-    ) -> Result<(String, bool), KovaError> {
+    ) -> Result<ToolResult, KovaError> {
         self.tools_call_with_timeout(tool_name, arguments, self.request_timeout)
             .await
     }
@@ -406,7 +463,7 @@ impl McpClient {
         tool_name: &str,
         arguments: serde_json::Value,
         timeout: Duration,
-    ) -> Result<(String, bool), KovaError> {
+    ) -> Result<ToolResult, KovaError> {
         let params = serde_json::json!({
             "name": tool_name,
             "arguments": arguments,
@@ -419,15 +476,7 @@ impl McpClient {
         let result: McpCallResult = serde_json::from_value(response)
             .map_err(|e| KovaError::Mcp(format!("Failed to parse tools/call response: {}", e)))?;
 
-        let text = result
-            .content
-            .iter()
-            .filter_map(|item| item.text.as_deref())
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let is_error = result.is_error.unwrap_or(false);
-        Ok((text, is_error))
+        Ok(result.into_tool_result())
     }
 
     /// Send a request; if the transport is dead ([`KovaError::Connection`] —
@@ -1112,12 +1161,12 @@ for line in sys.stdin:
         assert!(matches!(err, KovaError::Connection(_)), "got {err:?}");
 
         // The transport is dead — but the next call reconnects and succeeds.
-        let (text, is_error) = client
+        let result = client
             .tools_call("echo", serde_json::json!({}))
             .await
             .expect("call after child death should auto-reconnect");
-        assert_eq!(text, "ok");
-        assert!(!is_error);
+        assert_eq!(result.content, "ok");
+        assert!(!result.is_error);
 
         // Reconnect invalidated the cache: the fresh child has a new pid.
         let second = client.tools_list().await.expect("list after reconnect");

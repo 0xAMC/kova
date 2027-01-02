@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -6,7 +7,7 @@ use reqwest::Client;
 use tracing::Instrument;
 
 use super::config::AnthropicProviderConfig;
-use super::convert::{format_request, format_response, sse_byte_stream_to_events};
+use super::convert::{RULES, format_request, format_response, sse_byte_stream_to_events};
 use super::types::{AnthropicResponse, ModelListResponse};
 use crate::error::KovaError;
 use crate::http_client::describe;
@@ -40,6 +41,13 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl LlmProvider for AnthropicProvider {
+    fn prepare_messages<'a>(
+        &self,
+        messages: &'a [ConversationMessage],
+    ) -> Result<Cow<'a, [ConversationMessage]>, KovaError> {
+        RULES.apply(messages, &self.config.media)
+    }
+
     async fn chat_completion(
         &self,
         messages: &[ConversationMessage],
@@ -57,7 +65,8 @@ impl LlmProvider for AnthropicProvider {
             llm.stop_reason = tracing::field::Empty,
         );
         async {
-            let request = format_request(messages, tools, config, &self.config, false);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let request = format_request(&messages, tools, config, &self.config, false);
             let req = self
                 .apply_headers(self.client.post(self.config.messages_url()))
                 .json(&request);
@@ -113,7 +122,8 @@ impl LlmProvider for AnthropicProvider {
             otel.status_code = tracing::field::Empty,
         );
         async {
-            let request = format_request(messages, tools, config, &self.config, true);
+            let messages = RULES.apply(messages, &self.config.media)?;
+            let request = format_request(&messages, tools, config, &self.config, true);
             let req = self
                 .apply_headers(self.client.post(self.config.messages_url()))
                 .json(&request);
@@ -144,10 +154,11 @@ impl LlmProvider for AnthropicProvider {
         messages: &[ConversationMessage],
         tools: &[ToolDefinition],
     ) -> Result<u32, KovaError> {
+        let messages = RULES.apply(messages, &self.config.media)?;
         // The count endpoint takes the same shape as /v1/messages minus the
         // generation-only fields.
         let request = format_request(
-            messages,
+            &messages,
             tools,
             &InferenceConfig::default(),
             &self.config,

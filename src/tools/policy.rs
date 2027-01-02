@@ -48,6 +48,10 @@ pub struct ToolPolicy {
     /// Wall-clock limit for one `shell` invocation; on expiry the command is
     /// killed along with everything it started.
     pub shell_timeout: Duration,
+    /// Let `read_file` return images and PDFs for the model to see (default
+    /// false). This sends their content to the provider. Files are limited to
+    /// 3.75 MB for an image and 4.5 MB for a PDF.
+    pub read_file_media: bool,
     /// Guardrails for the network-facing tools (`fetch_webpage` and anything
     /// built on `fetch_text`).
     pub web: WebPolicy,
@@ -59,6 +63,7 @@ impl Default for ToolPolicy {
             workspace_root: None,
             protected_paths: Vec::new(),
             shell_timeout: Duration::from_secs(120),
+            read_file_media: false,
             web: WebPolicy::default(),
         }
     }

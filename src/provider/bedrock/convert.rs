@@ -1,14 +1,37 @@
 use super::types::{
     BedrockCachePoint, BedrockContentBlock, BedrockContentBlockDelta, BedrockContentBlockStart,
     BedrockConverseRequest, BedrockConverseResponse, BedrockInferenceConfig, BedrockInputSchema,
-    BedrockMessage, BedrockStreamEvent, BedrockSystemBlock, BedrockToolConfig,
-    BedrockToolResultContent, BedrockToolSpec, BedrockToolSpecInner,
+    BedrockMedia, BedrockMessage, BedrockSource, BedrockStreamEvent, BedrockSystemBlock,
+    BedrockToolConfig, BedrockToolResultContent, BedrockToolSpec, BedrockToolSpecInner,
 };
 use crate::error::KovaError;
+use crate::media::{MediaKind, Source, to_base64};
 use crate::models::{
     ContentBlock, ConversationMessage, InferenceConfig, ModelResponse, Role, StopReason,
     StreamEvent, ToolDefinition, UsageStats,
 };
+use crate::provider::media::Rules;
+
+pub(super) const RULES: Rules = Rules {
+    provider: "bedrock",
+    refuse: |media| match media.source() {
+        Source::Url(_) => Some("the API takes media as bytes, not as a URL"),
+        Source::Bytes { .. } => None,
+    },
+    // Only some models take media there, and which kind differs.
+    in_tool_result: |_| false,
+    relay_limit: |kind| match kind {
+        MediaKind::Image => 20,
+        MediaKind::Pdf => 5,
+    },
+};
+
+fn is_media(block: &BedrockContentBlock) -> bool {
+    matches!(
+        block,
+        BedrockContentBlock::Image(_) | BedrockContentBlock::Document(_)
+    )
+}
 
 pub(super) fn format_request(
     messages: &[ConversationMessage],
@@ -19,6 +42,7 @@ pub(super) fn format_request(
 ) -> BedrockConverseRequest {
     let mut system_blocks: Vec<BedrockSystemBlock> = Vec::new();
     let mut bedrock_messages: Vec<BedrockMessage> = Vec::new();
+    let mut documents = 0;
 
     for msg in messages {
         if msg.role == Role::System {
@@ -52,6 +76,7 @@ pub(super) fn format_request(
                     tool_use_id,
                     content,
                     is_error,
+                    ..
                 } => Some(BedrockContentBlock::ToolResult {
                     tool_use_id: tool_use_id.clone(),
                     content: vec![BedrockToolResultContent {
@@ -66,8 +91,47 @@ pub(super) fn format_request(
                 // Anthropic-signed reasoning blocks don't translate to the
                 // Converse API; drop them when history crosses providers.
                 ContentBlock::Thinking { .. } => None,
+                ContentBlock::Media(media) => {
+                    let Source::Bytes { media_type, data } = media.source() else {
+                        return None;
+                    };
+                    let block = |name| BedrockMedia {
+                        format: media_type
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
+                        name,
+                        source: BedrockSource {
+                            bytes: to_base64(data),
+                        },
+                    };
+                    Some(match media.kind() {
+                        MediaKind::Image => BedrockContentBlock::Image(block(None)),
+                        MediaKind::Pdf => {
+                            documents += 1;
+                            let name = format!("document-{documents}");
+                            BedrockContentBlock::Document(block(Some(name)))
+                        }
+                    })
+                }
             })
             .collect();
+
+        // Several models refuse media in the turn of a tool result. Merging
+        // would put it there, so a minimal answer goes between.
+        if content.iter().any(is_media)
+            && let Some(last) = bedrock_messages.last()
+            && last
+                .content
+                .iter()
+                .any(|b| matches!(b, BedrockContentBlock::ToolResult { .. }))
+        {
+            bedrock_messages.push(BedrockMessage {
+                role: "assistant".to_string(),
+                content: vec![BedrockContentBlock::Text(".".to_string())],
+            });
+        }
 
         // Converse expects alternating roles, and all results of one tool
         // round in a single user message.
@@ -77,6 +141,17 @@ pub(super) fn format_request(
                 role: role_str.to_string(),
                 content,
             }),
+        }
+    }
+
+    // A document needs text in the same message.
+    for message in &mut bedrock_messages {
+        let has = |matches: fn(&BedrockContentBlock) -> bool| message.content.iter().any(matches);
+        if has(|b| matches!(b, BedrockContentBlock::Document(_)))
+            && !has(|b| matches!(b, BedrockContentBlock::Text(_)))
+        {
+            let text = "See the attached document.".to_string();
+            message.content.insert(0, BedrockContentBlock::Text(text));
         }
     }
 
@@ -91,9 +166,16 @@ pub(super) fn format_request(
             });
         }
         if let Some(last) = bedrock_messages.last_mut() {
-            last.content.push(BedrockContentBlock::CachePoint(
-                BedrockCachePoint::default_point(),
-            ));
+            // Amazon Nova refuses a cachePoint right after a document.
+            let end = last
+                .content
+                .iter()
+                .rposition(|b| !matches!(b, BedrockContentBlock::Document(_)))
+                .map_or(0, |i| i + 1);
+            last.content.insert(
+                end,
+                BedrockContentBlock::CachePoint(BedrockCachePoint::default_point()),
+            );
         }
     }
 
@@ -172,10 +254,13 @@ pub(super) fn format_response(resp: BedrockConverseResponse) -> Result<ModelResp
                     tool_use_id,
                     content: text,
                     is_error,
+                    media: vec![],
                 })
             }
             // Collect thinking text but exclude from conversation history.
-            BedrockContentBlock::CachePoint(_) => None,
+            BedrockContentBlock::CachePoint(_)
+            | BedrockContentBlock::Image(_)
+            | BedrockContentBlock::Document(_) => None,
             BedrockContentBlock::ReasoningContent { reasoning_text } => {
                 if !reasoning_text.text.is_empty() {
                     thinking_parts.push(reasoning_text.text);

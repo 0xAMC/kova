@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::http_client::endpoint_of;
+use crate::media::MediaPolicy;
 use crate::provider::config::{DEFAULT_TIMEOUT, ProviderConfig};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -26,6 +27,8 @@ pub struct GeminiProviderConfig {
     /// Token budget for extended thinking. -1 = dynamic (unlimited), 0 = disabled (default),
     /// positive value = cap. Only has effect on thinking-capable models (e.g. gemini-2.5-flash).
     pub thinking_budget: Option<i32>,
+    /// Which images and PDFs to send; see [`MediaPolicy`].
+    pub media: MediaPolicy,
 }
 
 // The pattern names every field, so that adding one forces a decision here.
@@ -38,6 +41,7 @@ impl std::fmt::Debug for GeminiProviderConfig {
             timeout,
             api_version,
             thinking_budget,
+            media,
         } = self;
         f.debug_struct("GeminiProviderConfig")
             .field("base_url", &endpoint_of(base_url))
@@ -46,6 +50,7 @@ impl std::fmt::Debug for GeminiProviderConfig {
             .field("timeout", timeout)
             .field("api_version", api_version)
             .field("thinking_budget", thinking_budget)
+            .field("media", media)
             .finish()
     }
 }
@@ -60,6 +65,7 @@ impl GeminiProviderConfig {
             timeout: DEFAULT_TIMEOUT,
             api_version: DEFAULT_API_VERSION.to_string(),
             thinking_budget: None,
+            media: MediaPolicy::default(),
         }
     }
 
@@ -86,6 +92,12 @@ impl GeminiProviderConfig {
 
     pub fn with_thinking_budget(mut self, budget: i32) -> Self {
         self.thinking_budget = Some(budget);
+        self
+    }
+
+    /// Set which images and PDFs to send.
+    pub fn with_media(mut self, media: MediaPolicy) -> Self {
+        self.media = media;
         self
     }
 
@@ -138,7 +150,7 @@ mod tests {
             .with_api_key("MARK");
         assert_eq!(
             format!("{config:?}"),
-            r#"GeminiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, api_version: "v1beta", thinking_budget: None }"#
+            r#"GeminiProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, api_version: "v1beta", thinking_budget: None, media: MediaPolicy { images: true, pdfs: true, omit_unsupported: false } }"#
         );
     }
 }

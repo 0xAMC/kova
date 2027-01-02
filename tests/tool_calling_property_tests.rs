@@ -134,6 +134,7 @@ impl Tool for ConfigurableTool {
             Ok(ToolResult {
                 content: format!("result from {}", self.tool_name),
                 is_error: false,
+                media: vec![],
             })
         }
     }
@@ -517,7 +518,7 @@ proptest! {
                     .expect("missing tool-role message");
 
                 let (content, is_error) = msg.content.iter().find_map(|b| {
-                    if let ContentBlock::ToolResult { content, is_error, tool_use_id } = b
+                    if let ContentBlock::ToolResult { content, is_error, tool_use_id, .. } = b
                         && tool_use_id == id
                     {
                         return Some((content.clone(), *is_error));

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::http_client::endpoint_of;
+use crate::media::MediaPolicy;
 use crate::provider::config::DEFAULT_TIMEOUT;
 
 /// Configuration for the native Anthropic (Messages API) provider.
@@ -32,6 +33,8 @@ pub struct AnthropicProviderConfig {
     pub cache: bool,
     /// `anthropic-version` header (default `2023-06-01`).
     pub api_version: String,
+    /// Which images and PDFs to send; see [`MediaPolicy`].
+    pub media: MediaPolicy,
 }
 
 // The pattern names every field, so that adding one forces a decision here.
@@ -47,6 +50,7 @@ impl std::fmt::Debug for AnthropicProviderConfig {
             effort,
             cache,
             api_version,
+            media,
         } = self;
         f.debug_struct("AnthropicProviderConfig")
             .field("base_url", &endpoint_of(base_url))
@@ -58,6 +62,7 @@ impl std::fmt::Debug for AnthropicProviderConfig {
             .field("effort", effort)
             .field("cache", cache)
             .field("api_version", api_version)
+            .field("media", media)
             .finish()
     }
 }
@@ -74,6 +79,7 @@ impl AnthropicProviderConfig {
             effort: None,
             cache: true,
             api_version: "2023-06-01".to_string(),
+            media: MediaPolicy::default(),
         }
     }
 
@@ -112,6 +118,12 @@ impl AnthropicProviderConfig {
         self
     }
 
+    /// Set which images and PDFs to send.
+    pub fn with_media(mut self, media: MediaPolicy) -> Self {
+        self.media = media;
+        self
+    }
+
     /// URL of the Messages endpoint.
     pub(crate) fn messages_url(&self) -> String {
         format!("{}/v1/messages", self.base_url.trim_end_matches('/'))
@@ -142,7 +154,7 @@ mod tests {
             .with_api_key("MARK");
         assert_eq!(
             format!("{config:?}"),
-            r#"AnthropicProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, default_max_tokens: 32000, adaptive_thinking: true, effort: None, cache: true, api_version: "2023-06-01" }"#
+            r#"AnthropicProviderConfig { base_url: "http://host.example:8080", model: "m", api_key: true, timeout: 300s, default_max_tokens: 32000, adaptive_thinking: true, effort: None, cache: true, api_version: "2023-06-01", media: MediaPolicy { images: true, pdfs: true, omit_unsupported: false } }"#
         );
     }
 }

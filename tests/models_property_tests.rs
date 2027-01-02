@@ -2,6 +2,7 @@ use proptest::prelude::*;
 use std::time::Duration;
 
 use kova_sdk::error::KovaError;
+use kova_sdk::media::Media;
 use kova_sdk::models::*;
 
 fn arb_role() -> impl Strategy<Value = Role> {
@@ -22,6 +23,23 @@ fn arb_stop_reason() -> impl Strategy<Value = StopReason> {
     ]
 }
 
+fn arb_media() -> impl Strategy<Value = Media> {
+    let start = prop_oneof![
+        Just(b"\xFF\xD8\xFF".as_slice()),
+        Just(b"\x89PNG\r\n\x1a\n".as_slice()),
+        Just(b"GIF89a".as_slice()),
+        Just(b"RIFF\0\0\0\0WEBP".as_slice()),
+        Just(b"%PDF-".as_slice()),
+    ];
+    prop_oneof![
+        (start, proptest::collection::vec(any::<u8>(), 0..50))
+            .prop_map(|(start, rest)| Media::from_bytes([start, &rest].concat()).unwrap()),
+        "[a-z]{1,10}\\?[a-z=&%]{0,10}"
+            .prop_map(|s| Media::image_url(format!("https://h/{s}")).unwrap()),
+        "[a-z]{1,10}".prop_map(|s| Media::pdf_url(format!("http://h/{s}")).unwrap()),
+    ]
+}
+
 fn arb_content_block() -> impl Strategy<Value = ContentBlock> {
     prop_oneof![
         "[a-zA-Z0-9 .,!?]{0,100}".prop_map(|text| ContentBlock::Text { text }),
@@ -36,13 +54,21 @@ fn arb_content_block() -> impl Strategy<Value = ContentBlock> {
                 input,
                 provider_metadata: None
             }),
-        ("[a-z0-9_]{1,20}", "[a-zA-Z0-9 ]{0,50}", any::<bool>(),).prop_map(
-            |(tool_use_id, content, is_error)| ContentBlock::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            }
-        ),
+        arb_media().prop_map(ContentBlock::Media),
+        (
+            "[a-z0-9_]{1,20}",
+            "[a-zA-Z0-9 ]{0,50}",
+            any::<bool>(),
+            proptest::collection::vec(arb_media(), 0..3),
+        )
+            .prop_map(
+                |(tool_use_id, content, is_error, media)| ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    media,
+                }
+            ),
     ]
 }
 
@@ -122,8 +148,11 @@ fn arb_stream_event() -> impl Strategy<Value = StreamEvent> {
 }
 
 fn arb_tool_result() -> impl Strategy<Value = ToolResult> {
-    ("[a-zA-Z0-9 ]{0,50}", any::<bool>())
-        .prop_map(|(content, is_error)| ToolResult { content, is_error })
+    ("[a-zA-Z0-9 ]{0,50}", any::<bool>()).prop_map(|(content, is_error)| ToolResult {
+        content,
+        is_error,
+        ..Default::default()
+    })
 }
 
 fn arb_model_info() -> impl Strategy<Value = ModelInfo> {
@@ -220,4 +249,58 @@ fn prop_error_display_non_empty() {
             err
         );
     }
+}
+
+/// Sessions stored by 0.12, whose blocks had no `media`.
+#[test]
+fn sessions_from_0_12_load() {
+    let stored = serde_json::json!([
+        { "role": "user", "content": [{ "type": "text", "text": "hi" }] },
+        { "role": "assistant", "content": [
+            { "type": "thinking", "thinking": "hm", "signature": "sig" },
+            { "type": "tool_use", "id": "a", "name": "look", "input": {} }
+        ]},
+        { "role": "tool", "content": [
+            { "type": "tool_result", "tool_use_id": "a", "content": "a cat", "is_error": false }
+        ]}
+    ]);
+    let messages: Vec<ConversationMessage> = serde_json::from_value(stored.clone()).unwrap();
+    assert!(matches!(
+        &messages[2].content[0],
+        ContentBlock::ToolResult { content, media, .. } if content == "a cat" && media.is_empty()
+    ));
+    // Without media they are also written as before, so 0.12 can read them.
+    assert_eq!(serde_json::to_value(&messages).unwrap(), stored);
+}
+
+#[test]
+fn text_results_serialize_as_before() {
+    let result = ToolResult {
+        content: "ok".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&result).unwrap(),
+        r#"{"content":"ok","is_error":false}"#
+    );
+}
+
+#[test]
+fn media_has_a_stable_stored_form() {
+    let message = ConversationMessage {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Media(Media::from_bytes(b"GIF89a".as_slice()).unwrap()),
+            ContentBlock::Media(Media::pdf_url("https://h/a").unwrap()),
+        ],
+    };
+    let stored = serde_json::json!({ "role": "user", "content": [
+        { "type": "media", "media_type": "image/gif", "data": "R0lGODlh" },
+        { "type": "media", "kind": "pdf", "url": "https://h/a" }
+    ]});
+    assert_eq!(serde_json::to_value(&message).unwrap(), stored);
+    assert_eq!(
+        serde_json::from_value::<ConversationMessage>(stored).unwrap(),
+        message
+    );
 }

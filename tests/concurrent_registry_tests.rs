@@ -34,6 +34,7 @@ impl Tool for ConcurrentTestTool {
         Ok(ToolResult {
             content: format!("result from {}", self.tool_name),
             is_error: false,
+            media: vec![],
         })
     }
 }
